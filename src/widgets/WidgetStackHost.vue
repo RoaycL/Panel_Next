@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { getRuntime } from '@/runtime'
 import WidgetHost from './WidgetHost.vue'
+import { WEB_WIDGET_VISITOR } from './context'
 import type { WidgetInstance } from './types'
 
 const props = withDefaults(defineProps<{
@@ -23,8 +24,9 @@ const activeInstance = computed(() => props.instances[activeIndex.value] ?? prop
 const isStack = computed(() => props.instances.length > 1)
 const stackId = computed(() => props.instances[0]?.stack?.id ?? null)
 
+const visitor = inject(WEB_WIDGET_VISITOR, null)?.value
 function activeStorageKey(id: string) {
-  return `panel-next:widget-stack-active:${id}`
+  return visitor ? `panel-next:visitor-stack-active:${visitor}:${id}` : `panel-next:widget-stack-active:${id}`
 }
 
 function readStoredActiveId(id: string | null) {

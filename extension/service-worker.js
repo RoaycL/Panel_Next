@@ -1,5 +1,7 @@
+import { createSessionRenewal } from './session-renewal.mjs'
 import { createUpdateChecker, UPDATE_ALARM, UPDATE_INTERVAL_MINUTES } from './update-check.mjs'
 
+const renewSession = createSessionRenewal({ storage: chrome.storage.local, fetcher: fetch, extensionId: chrome.runtime.id })
 const check = createUpdateChecker({ storage: chrome.storage.local, fetcher: fetch, currentVersion: chrome.runtime.getManifest().version })
 async function ensureAlarm() {
   const alarm = await chrome.alarms.get(UPDATE_ALARM)
@@ -13,7 +15,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === UPDATE_ALARM) void check().catch(() => {})
 })
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || message?.type !== 'panel-next-check-update') return
+  if (sender.id !== chrome.runtime.id) return
+  if (message?.type === 'panel-next-renew-session') {
+    // The caller may close the new tab before the response port is used.
+    void renewSession(message, sender).then(respond).catch(() => {})
+    return true
+  }
+  if (message?.type !== 'panel-next-check-update') return
   void ensureAlarm().then(check).then(respond).catch(() => respond({ error: '暂时无法检查更新，请稍后重试' }))
   return true
 })

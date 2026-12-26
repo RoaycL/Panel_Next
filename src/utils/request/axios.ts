@@ -20,8 +20,10 @@ service.interceptors.request.use(
     return config
   },
   (error) => {
-    return Promise.reject(error.response || error)
+    throw error
   },
+  // Capture the same account and server as the caller before yielding.
+  { synchronous: true },
 )
 
 service.interceptors.response.use(

@@ -20,10 +20,12 @@ import { enqueueAppearanceSave } from '@/themes/appearanceSaveQueue'
 import SvgIcon from '@/components/common/SvgIcon/index.vue'
 import brandLogo from '@/assets/logo.svg'
 import ProfileAvatar from '@/components/common/ProfileAvatar/index.vue'
-import { logout } from '@/api'
+import { signOut } from '@/store/modules/auth/signOut'
+import { t } from '@/locales'
 import { openExtensionLogin } from '@/runtime/extensionLogin'
 
 const props = defineProps<{
+  initialPage?: 'style' | 'backup' | 'server'
   groups: Panel.ItemIconGroup[]
   show: boolean
   syncStatus: 'idle' | 'syncing' | 'online' | 'cached' | 'offline' | 'error'
@@ -186,8 +188,19 @@ interface HubNavItem {
   icon: string
 }
 const currentTab = ref<NavKey>('profile')
+watch(() => props.show, (show) => {
+  if (show && props.initialPage)
+    currentTab.value = props.initialPage
+}, { immediate: true })
 const wallpaperBrowsing = ref(false)
 const contentBodyRef = ref<HTMLElement | null>(null)
+const browserTools = ref<HTMLElement | null>(null)
+
+async function showImportTools() {
+  if (props.initialPage !== 'backup' || currentTab.value !== 'backup') return
+  await nextTick()
+  browserTools.value?.scrollIntoView({ block: 'start' })
+}
 
 watch(currentTab, async () => {
   await nextTick()
@@ -389,23 +402,10 @@ function showLogin() {
 }
 
 async function handleLogout() {
-  try {
-    const response = await logout()
-    if (response.code !== 0 && authStore.token) {
-      ms.error('服务器未确认退出，请联网后重试')
-      return false
-    }
-  }
-  catch {
-    ms.error('暂时无法连接服务器，登录状态未清除；请联网后重试退出')
+  const failure = await signOut()
+  if (failure) {
+    ms.error(t(failure))
     return false
-  }
-  authStore.removeToken()
-  try {
-    await runtime.storage.flush?.()
-  }
-  catch (error) {
-    console.warn('Failed to flush logout state immediately.', error)
   }
   ms.success('已安全退出登录')
   visible.value = false
@@ -725,11 +725,21 @@ async function handleLogout() {
           <div v-else-if="currentTab === 'backup'" class="view-panel space-y-6">
             <section class="settings-glass-card">
               <h3>最新设置同步</h3>
-              <p class="settings-effective-state">只保留当前状态，不再记录布局历史版本。外观、主题及日夜壁纸、搜索、时间、侧栏、分组、小组件布局和壁纸喜欢会随账号同步。</p>
-              <p class="settings-effective-state">{{ ({ local: '访客设置保存在本机', pending: '最新设置等待同步', syncing: '正在同步最新设置', synced: '设置已同步', error: '同步暂未完成' })[settingsSyncState] }}</p>
-              <p v-if="settingsSyncError" role="status">{{ settingsSyncError }}</p>
-              <NButton @click="flushLatestSettings">重试同步</NButton>
-              <p class="settings-effective-state">登录凭据、API Key、搜索关键词、设备探测结果及插件代码包不跨设备复制。</p>
+              <p class="settings-effective-state">
+                只保留当前状态，不再记录布局历史版本。外观、主题及日夜壁纸、搜索、时间、侧栏、分组、小组件布局和壁纸喜欢会随账号同步。
+              </p>
+              <p class="settings-effective-state">
+                {{ ({ local: '访客设置保存在本机', pending: '最新设置等待同步', syncing: '正在同步最新设置', synced: '设置已同步', error: '同步暂未完成' })[settingsSyncState] }}
+              </p>
+              <p v-if="settingsSyncError" role="status">
+                {{ settingsSyncError }}
+              </p>
+              <NButton @click="flushLatestSettings">
+                重试同步
+              </NButton>
+              <p class="settings-effective-state">
+                登录凭据、API Key、搜索关键词、设备探测结果及插件代码包不跨设备复制。
+              </p>
             </section>
             <section class="settings-glass-card">
               <div class="settings-section-heading">
@@ -743,9 +753,9 @@ async function handleLogout() {
                 <SvgIcon icon="material-symbols:sync" />管理待同步修改
               </button>
             </section>
-            <Suspense>
+            <Suspense @resolve="showImportTools">
               <template #default>
-                <div class="space-y-6">
+                <div ref="browserTools" class="space-y-6">
                   <ImportExportApp />
                   <NDivider style="border-color: rgba(255,255,255,0.1);" />
                   <BackupRestoreApp />
@@ -780,7 +790,9 @@ async function handleLogout() {
 
           <!-- 5. 扩展特有：服务器节点连接与测试 -->
           <div v-else-if="currentTab === 'server'" class="view-panel max-w-xl mx-auto py-6">
-            <section class="settings-glass-card mb-6"><NetworkModeSelect /></section>
+            <section class="settings-glass-card mb-6">
+              <NetworkModeSelect />
+            </section>
             <section v-if="runtime.kind !== 'web'" class="settings-glass-card server-settings-card">
               <div class="settings-section-heading">
                 <span class="settings-section-icon">

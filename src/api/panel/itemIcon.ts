@@ -5,8 +5,8 @@ export function addMultiple<T>(req: Panel.ItemInfo[]) {
   return mutationPost<T>('/panel/itemIcon/addMultiple', req)
 }
 
-export function edit<T>(req: Panel.ItemInfo, queueOnFailure = true) {
-  return mutationPost<T>('/panel/itemIcon/edit', req, { queueOnFailure })
+export function edit<T>(req: Panel.ItemInfo, queueOnFailure = true, idempotencyKey?: string) {
+  return mutationPost<T>('/panel/itemIcon/edit', req, { queueOnFailure, idempotencyKey })
 }
 
 // export function getInfo<T>(id: number) {
@@ -23,8 +23,8 @@ export function getListByGroupId<T>(itemIconGroupId: number | undefined) {
   })
 }
 
-export function deletes<T>(ids: number[], queueOnFailure = true) {
-  return mutationPost<T>('/panel/itemIcon/deletes', { ids }, { queueOnFailure })
+export function deletes<T>(ids: number[], queueOnFailure = true, checkedRevision?: Sync.Revision) {
+  return mutationPost<T>('/panel/itemIcon/deletes', { ids }, { queueOnFailure, checkedRevision })
 }
 
 export function saveSort<T>(data: Panel.ItemIconSortRequest, queueOnFailure = true) {

@@ -1,0 +1,32 @@
+.mini-tool {
+  --paper: #1a2849;
+  --highlight: #8bf0d3;
+  container-type: size;
+  display: grid;
+  place-items: center;
+  border-radius: var(--pn-radius-large,16px);
+  box-shadow: var(--pn-widget-shadow);
+  color: white;
+  background: radial-gradient(ellipse farthest-side at 100% -20%,color-mix(in srgb,var(--highlight) 45%,transparent),transparent 86%),var(--paper);
+  text-shadow: none;
+  padding: 10px 14px 12px;
+}
+.mini-tool .tool-body { display: grid; width: min(100%,660px); min-width: 0; gap: clamp(5px,6cqh,22px); font-size: clamp(11px,4.2cqw,20px); line-height: 1.32; }
+.mini-tool header, .mini-tool .tool-row { display: flex; gap: .5em; align-items: center; min-width: 0; }
+.mini-tool header { justify-content: space-between; }
+.mini-tool header strong { color: var(--highlight); font-weight: 750; }
+.mini-tool button, .mini-tool select, .mini-tool input, .mini-tool textarea { min-width: 0; border: none; color: inherit; background: #ffffff19; border-radius: 8px; padding: .48em .7em; font-size: inherit; }
+.mini-tool input, .mini-tool textarea { flex: 1; user-select: text; }
+.mini-tool :is(input, textarea)::placeholder { color: #ffffffad; }
+.mini-tool :is(select,button) { cursor: pointer; min-height: 26px; }
+.mini-tool option { background: Canvas; color: CanvasText; }
+.mini-tool button.main { background: var(--highlight); color: var(--paper); font-weight: 700; }
+.mini-tool :is(button,select):hover { filter: brightness(1.15); }
+.mini-tool button:disabled { opacity: .5; cursor: default; }
+.mini-tool output { flex: 1; font-size: 1.2em; font-weight: 600; color: var(--highlight); overflow: auto; max-height: 26cqh; min-width: 0; user-select: text; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.mini-tool .tool-row:last-child { margin-right: 17px; }
+.mini-tool :focus-visible { outline: 2px solid var(--highlight); outline-offset: 1px; }
+.mini-tool.is-editing .tool-body { pointer-events: none; }
+@container (max-width:250px) {
+  .mini-tool button, .mini-tool select, .mini-tool input { padding: .45em .48em; }
+}

@@ -168,7 +168,6 @@ for (const match of builtins.matchAll(/size: \{ default: \{ columns: (\d+), rows
   assert.ok(xc <= 4 && xr <= 2, 'every built-in must fit within 4×2')
   assert.ok(mc <= dc && dc <= xc && mr <= dr && dr <= xr)
 }
-assert.equal([...builtins.matchAll(/size: \{ default:/g)].length, 10)
 assert.throws(() => new WidgetRegistry().register({ ...definition, type: 'test.oversize', size: { ...definition.size, max: { columns: 5, rows: 2 } } }), /host grid limits/)
 const largeLegacy = registry.loadLayout({ schemaVersion: 1, widgets: [{ ...created, size: { columns: 12, rows: 24 } }] })
 assert.deepEqual(largeLegacy.layout.widgets[0].size, { columns: 4, rows: 2 })
@@ -180,7 +179,11 @@ const stackHost = fs.readFileSync(new URL('../src/widgets/WidgetStackHost.vue', 
 const settingsModal = fs.readFileSync(new URL('../src/widgets/WidgetSettingsModal.vue', import.meta.url), 'utf8')
 const extension = fs.readFileSync(new URL('../src/views/extension/index.vue', import.meta.url), 'utf8')
 const extensionAppearance = fs.readFileSync(new URL('../src/runtime/extensionAppearance.ts', import.meta.url), 'utf8')
-const builtInTypes = ['core.clock', 'core.date', 'core.search', 'core.weather', 'core.trending', 'core.countdown', 'core.workday', 'core.notes', 'core.calendar', 'core.todo']
+const builtInTypes = [
+  'core.clock', 'core.date', 'core.search', 'core.weather', 'core.trending', 'core.countdown', 'core.workday', 'core.focus', 'core.notes', 'core.calendar', 'core.todo',
+  'core.calculator', 'core.converter', 'core.qr', 'core.habit', 'core.worldclock', 'core.progress',
+]
+assert.equal([...builtins.matchAll(/size: \{ default:/g)].length, builtInTypes.length)
 for (const type of builtInTypes)
   assert.ok(builtins.includes(`type: '${type}'`), `missing built-in ${type}`)
 assert.match(builtins, /load: \(\) => import\('\.\/builtin\/ClockWidget\.vue'\)/)
@@ -190,6 +193,7 @@ assert.match(builtins, /load: \(\) => import\('\.\/builtin\/WeatherWidget\.vue'\
 assert.match(builtins, /load: \(\) => import\('\.\/builtin\/TrendingWidget\.vue'\)/)
 assert.match(builtins, /load: \(\) => import\('\.\/builtin\/CountdownWidget\.vue'\)/)
 assert.match(builtins, /load: \(\) => import\('\.\/builtin\/WorkdayWidget\.vue'\)/)
+assert.match(builtins, /load: \(\) => import\('\.\/builtin\/FocusWidget\.vue'\)/)
 assert.match(builtins, /load: \(\) => import\('\.\/builtin\/NotesWidget\.vue'\)/)
 assert.match(builtins, /load: \(\) => import\('\.\/builtin\/CalendarWidget\.vue'\)/)
 assert.match(builtins, /load: \(\) => import\('\.\/builtin\/TodoWidget\.vue'\)/)
@@ -235,7 +239,7 @@ assert.match(stackHost, /widget-stack-indicator/)
 assert.match(settingsModal, /configSchema\.fields/)
 assert.match(settingsModal, /definition\.value\.configSchema\.parse/)
 // The old web widget strip (panelConfig.widgets) moves onto the first page once.
-assert.match(extension, /function adoptLegacyWebWidgets\(\)[\s\S]*panelState\.panelConfig\.widgets/)
+assert.match(extension, /function adoptLegacyWebWidgets\(pageKey: string[\s\S]*source\.widgets/)
 assert.match(extension, /<WidgetStackHost :instances="item\.group\.members"/)
 assert.match(extension, /WidgetSettingsModal/)
 assert.match(extension, /widgetRegistry\.create/)

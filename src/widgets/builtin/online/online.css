@@ -1,0 +1,93 @@
+/* Shared affordances and palettes also used by the offline gallery preview. */
+.pn-online {
+  container-type: size;
+  color-scheme: dark;
+  color: var(--ink, #f8faff);
+  text-shadow: none;
+  border-radius: var(--pn-radius-large, 18px);
+  box-shadow: inset 0 0 0 1px #eaf4ff1a;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.24;
+  isolation: isolate;
+}
+.pn-online.stocks {
+  --accent: #ffbe79;
+  background: radial-gradient(ellipse at 110% -20%, #804443, transparent 66%), linear-gradient(118deg, #301f32, #171624);
+}
+.pn-online.sports {
+  --accent: #d1fe59;
+  background:
+    linear-gradient(113deg, transparent 51%, #c6f75808 51% 78%, transparent 78%),
+    radial-gradient(ellipse at 0 0, #235b52, transparent 68%), #102c30;
+}
+.pn-online.gamesnews {
+  --accent: #fbbaff;
+  background:
+    repeating-linear-gradient(135deg, #f9d3ff08 0 1px, transparent 1px 24px),
+    radial-gradient(circle at 98% 90%, #af3588, transparent 50%), linear-gradient(115deg, #31205d, #552988);
+}
+.pn-online.ip {
+  --accent: #e9fffd;
+  background: radial-gradient(ellipse at 100% 100%, #51b8e3, transparent 67%), linear-gradient(124deg, #194ba8, #2167cc 62%, #297bd8);
+}
+.pn-online.speed {
+  --accent: #53f3ed;
+  background: radial-gradient(ellipse at 6% 92%, #113d50, transparent 65%), radial-gradient(ellipse at 100% 0, #35305d, transparent 54%), #101829;
+}
+.pn-online.translate {
+  --accent: #4d3eb3;
+  --ink: #322652;
+  --muted: #62547f;
+  color-scheme: light;
+  background: radial-gradient(ellipse at 0 0, #fbe4fd, transparent 62%), linear-gradient(115deg, #f4efff, #dad7ff);
+}
+.pn-online .ol-body {
+  --sm: clamp(10px, 3.45cqw, 14px);
+  --md: clamp(12px, 4.1cqw, 18px);
+  --lg: clamp(15px, 5cqw, 22px);
+  position: relative;
+  box-sizing: border-box;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: clamp(8px, 6cqh, 32px) clamp(11px, 4.8cqw, 46px);
+  gap: clamp(4px, 3.5cqh, 24px);
+  font-size: var(--md);
+}
+.pn-online .ol-body[inert] { pointer-events: none; }
+.pn-online .ol-top, .pn-online .ol-bottom, .pn-online .ol-bar {
+  display: flex;
+  align-items: center;
+  gap: clamp(5px, 2.3cqw, 16px);
+  min-width: 0;
+}
+.pn-online .ol-top { min-height: 24px; font-weight: 650; }
+.pn-online .ol-bottom { font-size: var(--sm); color: var(--muted, #ecf4ffcd); padding-right: 20px; }
+.pn-online .ol-end { margin-left: auto; }
+.pn-online .ol-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pn-online :is(button, select, textarea) { color: inherit; font: inherit; line-height: 1.2; border: 0; margin: 0; padding: 0; }
+.pn-online :is(button, select) { background: transparent; cursor: pointer; }
+.pn-online button { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.pn-online :is(button, select):hover { filter: brightness(1.14); }
+.pn-online :is(button, select, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pn-online :is(button, select):disabled { opacity: .64; cursor: default; }
+.pn-online .ol-btn, .pn-online .ol-round, .pn-online .ol-select {
+  box-sizing: border-box;
+  min-height: clamp(24px, 15cqh, 38px);
+  padding-inline: clamp(7px, 3cqw, 18px);
+  border-radius: 30px;
+  font-weight: 600;
+  background: #ffffff1a;
+}
+.pn-online .ol-select { padding-inline: 6px; max-width: 70%; }
+.pn-online .ol-select option { background: #25253b; color: #fff; }
+.pn-online .ol-round { width: clamp(24px, 15cqh, 38px); padding: 0; font-size: clamp(17px, 5cqw, 24px); }
+.pn-online .ol-primary { color: #102841; background: var(--accent); font-size: var(--md); font-weight: 680; }
+.pn-online .ol-error { display: grid; place-content: center; text-align: center; color: var(--accent); }
+.pn-online .ol-message { font-size: var(--sm); color: var(--muted, #ecf4ffcd); max-width: 44em; margin: 0; }
+.pn-online .ol-copy { user-select: text; cursor: text; overflow-wrap: anywhere; }
+@container (min-height: 320px) {
+  .pn-online .ol-body { --sm: clamp(12px, 2.6cqw, 17px); --md: clamp(15px, 3cqw, 24px); --lg: clamp(20px, 4cqw, 36px); }
+  .pn-online .ol-bottom { padding-right: 0; }
+  .pn-online .ol-btn { min-height: 38px; }
+}

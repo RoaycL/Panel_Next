@@ -5,7 +5,6 @@ import { setupAssets, setupScrollbarStyle } from './plugins'
 import { setupStore } from './store'
 import { setupRouter } from './router'
 import { getRuntime } from './runtime'
-import 'virtual:svg-icons-register' // svg图标注册
 import { initializePackages } from '@/packages/manager'
 import { initializeExtensionUpdates } from '@/runtime/extensionUpdates'
 import { canReadExtensionImage } from '@/runtime/extension'
@@ -28,7 +27,7 @@ async function bootstrap() {
   setupScrollbarStyle()
 
   setupStore(app)
-  initializeSharedSettings()
+  await initializeSharedSettings()
 
   setupI18n(app)
 

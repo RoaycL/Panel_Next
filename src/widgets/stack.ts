@@ -34,18 +34,14 @@ export function buildWidgetDisplayGroups(
   includeHidden = false,
 ): WidgetDisplayGroup[] {
   const grouped = new Map<string, WidgetInstance[]>()
-  const order: string[] = []
   for (const instance of instances) {
     const key = stackKey(instance)
-    if (!grouped.has(key)) {
-      grouped.set(key, [])
-      order.push(key)
-    }
-    grouped.get(key)?.push(instance)
+    const members = grouped.get(key)
+    if (members) members.push(instance)
+    else grouped.set(key, [instance])
   }
-  return order.flatMap((key) => {
-    const allMembers = grouped.get(key) ?? []
-    const members = [...allMembers].sort((left, right) => (left.stack?.order ?? 0) - (right.stack?.order ?? 0))
+  return Array.from(grouped).flatMap(([key, members]) => {
+    members.sort((left, right) => (left.stack?.order ?? 0) - (right.stack?.order ?? 0))
     const visibleMembers = includeHidden ? members : members.filter(member => !member.hidden)
     if (!visibleMembers.length)
       return []
@@ -97,6 +93,41 @@ export function normalizeWidgetStacks(instances: WidgetInstance[]) {
     }
   }
   return changed
+}
+
+/** Only single widgets open the picker. Hidden members count toward the
+ * capacity but never represent their stack. Preserve first visible order. */
+export function buildStackMenus(instances: readonly WidgetInstance[], title: (type: string) => string) {
+  type Choice = Record<'key' | 'label', string>
+  const counts = new Map<string, number>()
+  for (const item of instances) {
+    const key = stackKey(item)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+
+  const choices = new Map<string, Choice[]>()
+  const sizeKey = (item: WidgetInstance) => `${item.size.columns}x${item.size.rows}`
+  for (const item of instances) {
+    if (item.hidden) continue
+    const key = stackKey(item)
+    const count = counts.get(key)
+    if (!count || count >= MAX_WIDGET_STACK_SIZE) continue
+    counts.delete(key)
+    const size = sizeKey(item)
+    const list = choices.get(size) ?? []
+    const label = title(item.type)
+    list.push({ key: item.id, label: count > 1 ? `${label} (${count})` : label })
+    choices.set(size, list)
+  }
+
+  const menus = new Map<string, Choice[]>()
+  for (const item of instances) {
+    if (item.hidden || item.stack) continue
+    const list = choices.get(sizeKey(item))
+    if (list && list.length > 1)
+      menus.set(item.id, list.filter(choice => choice.key !== item.id))
+  }
+  return menus
 }
 
 export function canStackWidgets(instances: readonly WidgetInstance[], sourceId: string, targetId: string) {
@@ -170,9 +201,9 @@ export function moveWidgetWithinStack(instances: WidgetInstance[], widgetId: str
 export function applyWidgetDisplayOrder(instances: WidgetInstance[], orderedKeys: readonly string[]) {
   const containers = buildWidgetDisplayGroups(instances, true)
   const byKey = new Map(containers.map(group => [group.key, group.members]))
-  const visibleKeys = new Set(buildWidgetDisplayGroups(instances, false).map(group => group.key))
+  const visibleKeys = new Set(containers.filter(group => group.members.some(widget => !widget.hidden)).map(group => group.key))
   const requested = orderedKeys.filter(key => visibleKeys.has(key) && byKey.has(key))
-  if (requested.length !== visibleKeys.size)
+  if (requested.length !== visibleKeys.size || new Set(requested).size !== requested.length)
     return false
   let visibleIndex = 0
   const reordered = containers.flatMap((group) => {

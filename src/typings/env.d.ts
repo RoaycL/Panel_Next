@@ -8,5 +8,3 @@ interface ImportMetaEnv {
 }
 
 declare const __PANEL_RUNTIME__: 'web' | 'extension'
-
-declare module 'virtual:svg-icons-register'

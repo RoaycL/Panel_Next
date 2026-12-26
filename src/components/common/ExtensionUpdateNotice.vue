@@ -8,7 +8,9 @@ import { extensionUpdateAvailable, extensionUpdateState, dismissExtensionUpdate 
     <div class="update-notice-actions">
       <a :href="extensionUpdateState.latest.downloadUrl" target="_blank" rel="noopener noreferrer">下载更新</a>
       <a :href="extensionUpdateState.latest.releaseUrl" target="_blank" rel="noopener noreferrer">更新说明</a>
-      <button type="button" @click="dismissExtensionUpdate().catch(() => {})">暂不提醒</button>
+      <button type="button" @click="dismissExtensionUpdate().catch(() => {})">
+        暂不提醒
+      </button>
     </div>
   </aside>
 </template>

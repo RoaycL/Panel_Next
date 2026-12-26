@@ -14,6 +14,7 @@ const props = defineProps<{
   pageId: number | null
   pages: { id: number, title: string }[]
   initialSection?: 'sites' | 'widgets'
+  initialQuery?: string
   canAdd: boolean
   addedCounts?: Record<string, number>
   existingUrls?: string[]
@@ -94,7 +95,7 @@ watch(() => props.show, (show) => {
     section.value = props.initialSection || 'sites'
     namingPage.value = false
     seed.value = null
-    query.value = ''
+    query.value = props.initialQuery || ''
     category.value = 'all'
   }
 }, { immediate: true })
@@ -173,8 +174,12 @@ async function quickAdd(preset: IconPreset) {
           <form v-if="namingPage" class="icon-gallery-page icon-gallery-new-page" @submit.prevent="confirmNewPage">
             <span>{{ t('iconGallery.newGroup') }}</span>
             <NInput v-model:value="newPageTitle" size="small" :maxlength="50" :placeholder="t('iconGallery.newGroupPlaceholder')" :disabled="creatingPage" autofocus @keydown.esc.stop.prevent="cancelNewPage" />
-            <button type="submit" class="icon-gallery-new-page-confirm" :disabled="creatingPage || !newPageTitle.trim()">{{ t('iconGallery.newGroupCreate') }}</button>
-            <button type="button" class="icon-gallery-new-page-cancel" :disabled="creatingPage" :title="t('common.cancel')" :aria-label="t('common.cancel')" @click="cancelNewPage"><SvgIcon icon="material-symbols:close-rounded" /></button>
+            <button type="submit" class="icon-gallery-new-page-confirm" :disabled="creatingPage || !newPageTitle.trim()">
+              {{ t('iconGallery.newGroupCreate') }}
+            </button>
+            <button type="button" class="icon-gallery-new-page-cancel" :disabled="creatingPage" :title="t('common.cancel')" :aria-label="t('common.cancel')" @click="cancelNewPage">
+              <SvgIcon icon="material-symbols:close-rounded" />
+            </button>
           </form>
           <label v-else class="icon-gallery-page"><span>{{ t('iconGallery.target') }}</span><NSelect :value="pageId" :options="pageOptions" :disabled="busy" size="small" @update:value="selectPage" /></label>
         </div>
@@ -183,7 +188,7 @@ async function quickAdd(preset: IconPreset) {
             {{ t('iconGallery.login') }}
           </button>
         </div>
-        <WidgetGallery v-if="section === 'widgets'" embedded :show="show" :page-name="pageName" :search-query="query" :added-counts="addedCounts" :busy="busy" @add="emit('addWidget', $event)" />
+        <WidgetGallery v-if="section === 'widgets'" embedded :show="show" :page-name="pageName" :search-query="query" :added-counts="addedCounts" :busy="busy" @clear-search="query = ''" @add="emit('addWidget', $event)" />
         <template v-else-if="section === 'sites'">
           <div class="icon-gallery-categories" :aria-label="t('iconGallery.categoryLabel')">
             <button v-for="item in categories" :key="item" type="button" :class="{ active: category === item }" :aria-pressed="category === item" @click="category = item">

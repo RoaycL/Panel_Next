@@ -8,7 +8,8 @@ const conflictListeners = new Set<() => void | Promise<void>>()
 
 function revisionScope() {
   try {
-    return `${getRuntime().getServerOrigin() ?? ''}:${useAuthStore().userInfo?.id ?? ''}`
+    const auth = useAuthStore()
+    return `${getRuntime().getServerOrigin() ?? ''}:${auth.userInfo?.id ?? ''}:${auth.loginId ?? ''}`
   }
   catch {
     return ''
@@ -33,10 +34,15 @@ export function setSyncRevision(revision: Sync.Revision, options: { authoritativ
   currentScope = scope
 }
 
+export function knownSyncRevision() {
+  return currentScope === revisionScope() ? currentRevision : null
+}
+
 export function getSyncRevision(): Sync.Revision {
-  if (currentRevision === null)
+  const revision = knownSyncRevision()
+  if (revision === null)
     throw new Error('Dashboard revision is not initialized. Refresh the dashboard before editing.')
-  return currentRevision
+  return revision
 }
 
 export function clearSyncRevision() {

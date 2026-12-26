@@ -39,9 +39,8 @@ function notifyOfflineQueueChanged() {
 }
 
 export function generateIdempotencyKey(prefix = 'idemp'): string {
-  const timestamp = Date.now().toString(36)
-  const randomStr = Math.random().toString(36).substring(2, 8)
-  return `${prefix}_${timestamp}_${randomStr}`
+  const random = crypto.getRandomValues(new Uint8Array(16))
+  return `${prefix}_${Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('')}`
 }
 
 function queueStorageKey(accountId: number, origin?: string): string {
@@ -111,8 +110,11 @@ export async function enqueueOfflineMutation<T = any>(
     createdAt?: string
   },
   origin?: string,
+  checkSession?: () => Promise<void>,
 ): Promise<OfflineMutation<T>> {
   const persist = async () => {
+    // A replay can hold this lock while another tab signs out or switches.
+    if (checkSession) await checkSession()
     let queue = readOfflineQueue(accountId, origin)
     const fullMutation: OfflineMutation<T> = {
       ...mutation,

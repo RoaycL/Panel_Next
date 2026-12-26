@@ -5,7 +5,13 @@ import { useStoredWidgetValue } from './useStoredWidgetValue'
 
 const props = withDefaults(defineProps<{ title?: string; expanded?: boolean }>(), { title: '' })
 const { locale, t } = useI18n()
-const { value: content, status, saveNow } = useStoredWidgetValue('content', '', (value): value is string => typeof value === 'string' && value.length <= 10000)
+const { value: content, status, saveNow, conflict, remote, resolve } = useStoredWidgetValue<string>(
+  'content', '', (value): value is string => typeof value === 'string' && value.length <= 10000,
+  { protectDraft: true },
+)
+const saveLabel = computed(() => conflict.value && status.value === 'saved'
+  ? t('notesWidget.draftSaved')
+  : t(`notesWidget.${status.value}`))
 const heading = computed(() => props.title.trim() || t('notesWidget.title'))
 const today = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'long' }).format(new Date()))
 const characters = computed(() => t('notesWidget.characters', { count: [...content.value].length }))
@@ -16,10 +22,23 @@ const characters = computed(() => t('notesWidget.characters', { count: [...conte
   <section v-if="expanded" class="notes-card notes-detail" :aria-label="heading">
     <header class="memo-toolbar">
       <span class="memo-folder">{{ heading }}</span>
-      <small :class="{ 'is-error': status === 'error' }" role="status">{{ t(`notesWidget.${status}`) }}</small>
+      <small :class="{ 'is-error': status === 'error' }" role="status">{{ saveLabel }}</small>
     </header>
     <div class="memo-page">
       <span class="memo-date">{{ today }}</span>
+      <div v-if="conflict" class="memo-conflict">
+        <strong role="alert">{{ t('notesWidget.conflict') }}</strong>
+        <textarea :value="remote" readonly :aria-label="t('notesWidget.other')" />
+        <div>
+          <button type="button" @click="resolve(false)">
+            {{ t('notesWidget.useOther') }}
+          </button>
+          <button type="button" @click="resolve(true)">
+            {{ t('notesWidget.keepDraft') }}
+          </button>
+        </div>
+        <b>{{ t('notesWidget.draft') }}</b>
+      </div>
       <textarea
         v-model="content"
         class="memo-editor"
@@ -37,8 +56,9 @@ const characters = computed(() => t('notesWidget.characters', { count: [...conte
   <section v-else class="notes-card" :aria-label="heading">
     <header class="notes-header">
       <h3>{{ heading }}</h3>
-      <small :class="{ 'is-error': status === 'error' }" role="status">{{ t(`notesWidget.${status}`) }}</small>
+      <small :class="{ 'is-error': status === 'error' }" role="status">{{ saveLabel }}</small>
     </header>
+    <small v-if="conflict" class="conflict-hint" role="alert">{{ t('notesWidget.review') }}</small>
     <textarea
       v-model="content"
       :aria-label="t('notesWidget.editor')"
@@ -92,6 +112,13 @@ textarea {
 .memo-toolbar .is-error { color: var(--pn-widget-error-color, #fca5a5); }
 .memo-page { display: flex; flex: 1; flex-direction: column; width: min(760px, 100%); min-height: 0; margin: 0 auto; padding: 18px 32px 0; }
 .memo-date { margin-bottom: 14px; color: var(--pn-widget-muted-text, rgb(255 255 255 / 55%)); font-size: 12px; text-align: center; }
+.memo-conflict { display: grid; gap: 9px; margin-bottom: 12px; font-size: 14px; }
+.memo-conflict textarea { height: 105px; border: 1px solid var(--pn-widget-border); border-radius: 10px; padding: .6em; }
+.memo-conflict div { display: flex; flex-wrap: wrap; gap: .6em; }
+.memo-conflict button { border: none; background: var(--pn-widget-retry-background, #8883); color: inherit; padding: .55em .85em; border-radius: 9px; cursor: pointer; }
+.conflict-hint { font-weight: 650; font-size: 12px; }
+.notes-detail:has(.memo-conflict) .memo-page { overflow-y: auto; }
+.memo-conflict + textarea { min-height: 100px; }
 textarea.memo-editor { font-size: 17px; line-height: 1.75; scrollbar-width: none; }
 textarea.memo-editor::-webkit-scrollbar { display: none; }
 textarea.memo-editor:focus-visible { outline: none; }

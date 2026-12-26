@@ -1,38 +1,34 @@
-import moment from 'moment'
+import { formatLocalTime } from '../localTime'
 import { useAuthStore, useUserStore } from '@/store'
 import { getAuthInfo } from '@/api/system/user'
-import type { VisitMode } from '@/enums/auth'
+import type { AuthInfo } from '@/api/system/user'
 import { updateBootstrapAccount } from '@/sync/bootstrapCache'
 
-export function buildTimeString(format?: string): string {
-  if (!format)
-    format = 'YYYY-MM-DD HH:mm:ss'
-
-  return moment().format(format)
-}
-
 export function timeFormat(timeString?: string) {
-  return moment(timeString).format('YYYY-MM-DD HH:mm:ss')
+  return timeString ? formatLocalTime(new Date(timeString)) : '—'
 }
 
 export function setTitle(titile: string) {
   document.title = titile
 }
 
-export async function updateLocalUserInfo() {
+export async function updateLocalUserInfo(initial?: AuthInfo) {
   const userStore = useUserStore()
   const authStore = useAuthStore()
 
-  interface Req {
-    user: User.Info
-    visitMode: VisitMode
+  const scope = authStore.captureSession()
+  let data = initial
+  if (!data) {
+    const response = await getAuthInfo<AuthInfo>()
+    if (response.code !== 0 || !response.data?.user)
+      throw new Error(response.msg || '账户资料读取失败')
+    data = response.data
   }
-
-  const { code, data, msg } = await getAuthInfo<Req>()
-  if (code !== 0 || !data?.user)
-    throw new Error(msg || '账户资料读取失败')
-  if (!await updateBootstrapAccount(data.user))
+  if (!authStore.isSessionCurrent(scope) || (scope.accountId && data.user.id !== scope.accountId))
+    throw new Error('登录已切换，请重新打开账户资料')
+  if (scope.signedIn && !await updateBootstrapAccount(data.user, () => authStore.isSessionCurrent(scope)))
     throw new Error('账户资料已更新，但本地快照保存失败，请重试')
+  if (!authStore.isSessionCurrent(scope)) throw new Error('登录已切换，请重新打开账户资料')
   userStore.updateUserInfo({ headImage: data.user.headImage, name: data.user.name })
   authStore.setUserInfo(data.user)
   authStore.setVisitMode(data.visitMode)

@@ -86,9 +86,18 @@ function http<T = any>(options: HttpOption, sessionRetry = false): Promise<Respo
   const authStore = useAuthStore()
   const appStore = useAppStore()
   const sentToken = authStore.token
+  const isExtension = getRuntime().kind === 'extension'
+  const scope = authStore.captureSession()
+  const stale = () => new HttpRequestError(t('login.sessionChanged'), false)
   const successHandler = async (res: AxiosResponse<Response<T>>): Promise<Response<T>> => {
-    if (res.data.code === 0)
-      return res.data
+    const authError = [1000, 1001, 1008, 1009].includes(res.data.code)
+    // A suspended tab can receive a response before the storage change event.
+    // No result, dialog or retry may be applied to a replacement login.
+    if (!await authStore.checkSession(scope) || !authStore.isSessionCurrent(scope)) {
+      if (authError) return res.data
+      throw stale()
+    }
+    if (res.data.code === 0) return res.data
 
     if (res.data.code === 1600) {
       const retryAfter = Number.parseInt(String(res.headers['retry-after'] ?? ''), 10)
@@ -98,43 +107,29 @@ function http<T = any>(options: HttpOption, sessionRetry = false): Promise<Respo
       }
     }
 
-    // A device session is only ended by a definitive refresh rejection, which
-    // refreshSession() handles itself. A 1001/1008 on an ordinary request is
-    // usually a stale access token: another new-tab window rotated the pair
-    // while this request was in flight, or the access token simply expired.
-    if ((res.data.code === 1001 || res.data.code === 1008) && authStore.authMode === 'device' && authStore.refreshToken) {
-      if (sessionRetry)
-        return res.data
-      if (authStore.token && authStore.token !== sentToken)
-        return http<T>(options, true)
-      if (await authStore.refreshSession())
-        return http<T>(options, true)
-      // Preserve a device refresh token after a temporary refresh transport
-      // failure. Give the refresh one delayed second chance (single-flight
-      // dedupes with parallel callers) before surfacing the error to the
-      // user; a later online event can still recover it.
-      if (authStore.authMode === 'device' && authStore.refreshToken) {
-        await new Promise(resolve => setTimeout(resolve, 1200))
-        if (await authStore.refreshSession())
-          return http<T>(options, true)
+    if (authError) {
+      if (sessionRetry) return res.data
+      if (scope.signedIn && (isExtension || authStore.authMode === 'device')) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt) await new Promise(resolve => setTimeout(resolve, 1200))
+          if (!authStore.isSessionCurrent(scope)) break
+          const renewed = authStore.token !== sentToken || await (authStore.authMode === 'device'
+            ? authStore.refreshSession()
+            : authStore.upgradeLegacyExtensionSession())
+          if (!authStore.isSessionCurrent(scope)) break
+          if (renewed && await authStore.checkSession(scope) && authStore.isSessionCurrent(scope))
+            return http<T>(options, true)
+        }
+      }
+      else if (scope.signedIn && !await authStore.removeToken(scope)) {
         return res.data
       }
-      if (getRuntime().kind === 'extension')
-        return res.data
-    }
 
-    if (res.data.code === 1001 || res.data.code === 1008 || res.data.code === 1009) {
-      authStore.removeToken()
-      if (getRuntime().kind !== 'extension') {
-        // 避免重复弹窗
-        if (loginMessageShow === false) {
-          loginMessageShow = true
-          message.warning(t('api.loginExpires'), {
-            onLeave() {
-              loginMessageShow = false
-            },
-          })
-        }
+      if (!isExtension && !authStore.token && !loginMessageShow) {
+        loginMessageShow = true
+        message.warning(t('api.loginExpires'), {
+          onLeave() { loginMessageShow = false },
+        })
         router.push({ path: '/login' })
       }
       return res.data
@@ -146,25 +141,12 @@ function http<T = any>(options: HttpOption, sessionRetry = false): Promise<Respo
       return res.data
     }
 
-    if (res.data.code === 1000) {
-      authStore.removeToken()
-      if (getRuntime().kind !== 'extension') {
-        router.push({ path: '/login' })
-      }
-      return res.data
-    }
-
     if (res.data.code === 1005) {
       message.warning(res.data.msg)
       return res.data
     }
 
-    if (res.data.code === -1) {
-      // message.warning(res.data.msg)
-      // router.push({ path: '/login' })
-      // authStore.removeToken()
-      return res.data
-    }
+    if (res.data.code === -1) return res.data
 
     // Sync cursor errors are handled by the sync layer (rebase, retry or
     // conflict resolution). Syncing stays silent unless that layer fails.
@@ -179,6 +161,7 @@ function http<T = any>(options: HttpOption, sessionRetry = false): Promise<Respo
 
   const failHandler = (error: unknown) => {
     afterRequest?.()
+    if (!authStore.isSessionCurrent(scope)) throw stale()
     if (error instanceof HttpRequestError) {
       if (error.retryable && !silentNetworkError) {
         showNetworkErrorNotice()
@@ -219,6 +202,7 @@ function http<T = any>(options: HttpOption, sessionRetry = false): Promise<Respo
     ...(authStore.authMode === 'device' && sentToken ? { Authorization: `Bearer ${sentToken}` } : {}),
     lang: appStore.language,
   }
+  if (!authStore.isSessionCurrent(scope)) return Promise.reject(stale())
   return method === 'GET'
     ? request.get(url, { params, headers, signal, timeout, onDownloadProgress }).then(successHandler, failHandler)
     : request.post(url, params, { headers, signal, timeout, onDownloadProgress }).then(successHandler, failHandler)

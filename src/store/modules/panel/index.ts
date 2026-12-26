@@ -32,8 +32,9 @@ export const usePanelState = defineStore('panel', {
     },
 
     // 获取云端（搭建的服务器）的面板配置
-    async updatePanelConfigByCloud() {
+    async updatePanelConfigByCloud(current: () => boolean = () => true) {
       const res = await getUserConfig<Panel.userConfig>()
+      if (!current()) return false
       if (res.code === 0)
         this.applyPanelConfig(res.data.panel)
       else

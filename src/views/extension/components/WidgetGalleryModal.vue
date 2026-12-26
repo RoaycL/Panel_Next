@@ -3,18 +3,18 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NModal } from 'naive-ui'
 import SvgIcon from '@/components/common/SvgIcon/index.vue'
+import type { GalleryCategory } from '@/dashboard/widgetCatalog'
+import { galleryMeta as meta, galleryOrder } from '@/dashboard/widgetCatalog'
+import DailyPreview from '@/widgets/builtin/DailyPreview.vue'
+import MediaPreview from '@/widgets/builtin/media/MediaPreview.vue'
+import PlayPreview from '@/widgets/builtin/play/PlayPreview.vue'
+import OnlinePreview from '@/widgets/builtin/online/OnlinePreview.vue'
 import { widgetRegistry } from '@/widgets/registry'
 import { packageRevision } from '@/packages/manager'
 import PackageCenterPanel from '@/packages/PackageCenterPanel.vue'
 
-type Category = 'all' | 'information' | 'productivity' | 'time' | 'other'
+type Category = 'all' | GalleryCategory
 type Filter = 'all' | 'local' | 'network'
-
-interface GalleryMeta {
-  category: Exclude<Category, 'all'>
-  icon: string
-  descriptionKey: string
-}
 
 const props = defineProps<{
   show: boolean
@@ -27,6 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
   (event: 'add', type: string): void
+  (event: 'clearSearch'): void
 }>()
 const { locale, t } = useI18n()
 
@@ -56,19 +57,8 @@ const previewDays = computed(() => {
   return Array.from({ length: 14 }, (_, index) => start + index)
 })
 
-const meta: Record<string, GalleryMeta> = {
-  'core.weather': { category: 'information', icon: 'panel-next-weather', descriptionKey: 'weather' },
-  'core.trending': { category: 'information', icon: 'panel-next-trending', descriptionKey: 'trending' },
-  'core.notes': { category: 'productivity', icon: 'panel-next-note', descriptionKey: 'notes' },
-  'core.todo': { category: 'productivity', icon: 'panel-next-checklist', descriptionKey: 'todo' },
-  'core.calendar': { category: 'time', icon: 'panel-next-calendar', descriptionKey: 'calendar' },
-  'core.countdown': { category: 'time', icon: 'panel-next-hourglass', descriptionKey: 'countdown' },
-  'core.workday': { category: 'time', icon: 'panel-next-timer', descriptionKey: 'workday' },
-  'core.date': { category: 'time', icon: 'panel-next-calendar', descriptionKey: 'date' },
-}
-const featuredOrder = ['core.weather', 'core.trending', 'core.workday', 'core.countdown', 'core.notes', 'core.todo', 'core.calendar', 'core.date']
 function featuredRank(type: string) {
-  const index = featuredOrder.indexOf(type)
+  const index = galleryOrder.indexOf(type)
   return index < 0 ? Number.MAX_SAFE_INTEGER : index
 }
 
@@ -77,7 +67,7 @@ const catalog = computed(() => { void packageRevision.value; return widgetRegist
   .map(definition => ({
     type: definition.type,
     title: definition.meta?.title?.startsWith('widgetLayout.') ? t(definition.meta.title) : definition.meta?.title || definition.type,
-    description: meta[definition.type]?.descriptionKey ? t(`widgetGallery.descriptions.${meta[definition.type].descriptionKey}`) : definition.meta?.description || t('widgetGallery.descriptions.default'),
+    description: meta[definition.type] ? t(`widgetGallery.descriptions.${definition.type.slice(5)}`) : definition.meta?.description || t('widgetGallery.descriptions.default'),
     category: meta[definition.type]?.category || 'other',
     icon: meta[definition.type]?.icon || 'majesticons-applications',
     size: `${definition.size.default.columns}×${definition.size.default.rows}`,
@@ -89,20 +79,26 @@ const categories = computed(() => [
   { id: 'all', label: t('widgetGallery.categories.all'), icon: 'majesticons-applications', count: catalog.value.length },
   { id: 'information', label: t('widgetGallery.categories.information'), icon: 'panel-next-trending', count: catalog.value.filter(item => item.category === 'information').length },
   { id: 'productivity', label: t('widgetGallery.categories.productivity'), icon: 'panel-next-checklist', count: catalog.value.filter(item => item.category === 'productivity').length },
+  { id: 'tools', label: t('widgetGallery.categories.tools'), icon: 'mdi-calculator', count: catalog.value.filter(item => item.category === 'tools').length },
   { id: 'time', label: t('widgetGallery.categories.time'), icon: 'material-symbols-schedule-outline-rounded', count: catalog.value.filter(item => item.category === 'time').length },
+  { id: 'life', label: t('widgetGallery.categories.life'), icon: 'mdi-heart-outline', count: catalog.value.filter(item => item.category === 'life').length },
+  { id: 'design', label: t('widgetGallery.categories.design'), icon: 'mdi-palette-outline', count: catalog.value.filter(item => item.category === 'design').length },
+  { id: 'media', label: t('widgetGallery.categories.media'), icon: 'mdi-camera-outline', count: catalog.value.filter(item => item.category === 'media').length },
+  { id: 'play', label: t('widgetGallery.categories.play'), icon: 'mdi-gamepad-variant-outline', count: catalog.value.filter(item => item.category === 'play').length },
   { id: 'other', label: t('widgetGallery.categories.other'), icon: 'material-symbols-dashboard-customize-outline-rounded', count: catalog.value.filter(item => item.category === 'other').length },
 ].filter(item => item.id === 'all' || item.count > 0))
 
 const filteredCatalog = computed(() => {
-  const keyword = query.value.trim().toLocaleLowerCase()
+  const keyword = query.value.trim().normalize('NFKC').toLocaleLowerCase()
   return catalog.value.filter(item =>
     (category.value === 'all' || item.category === category.value)
     && (filter.value === 'all' || (filter.value === 'network') === item.network)
-    && (!keyword || `${item.title} ${item.description} ${item.type}`.toLocaleLowerCase().includes(keyword)),
+    && (!keyword || `${item.title} ${item.description} ${item.type} ${meta[item.type]?.keywords ?? ''}`.toLocaleLowerCase().includes(keyword)),
   )
 })
 
 function resetFilters() {
+  if (props.embedded) emit('clearSearch')
   query.value = ''
   category.value = 'all'
   filter.value = 'all'
@@ -173,7 +169,13 @@ function add(type: string) {
         <div v-if="filteredCatalog.length" class="gallery-grid">
           <article v-for="item in filteredCatalog" :key="item.type" class="gallery-card" :data-type="item.type">
             <div class="gallery-preview" :data-kind="item.category" aria-hidden="true">
-              <span class="preview-kicker">{{ t('widgetGallery.preview') }}</span>
+              <div v-if="meta[item.type]?.preview" class="rich-preview">
+                <DailyPreview v-if="meta[item.type]?.preview === 'daily'" :type="item.type" />
+                <MediaPreview v-else-if="meta[item.type]?.preview === 'media'" :type="item.type" />
+                <PlayPreview v-else-if="meta[item.type]?.preview === 'play'" :type="item.type" />
+                <OnlinePreview v-else-if="meta[item.type]?.preview === 'online'" :type="item.type" />
+              </div>
+              <span v-else class="preview-kicker">{{ t('widgetGallery.preview') }}</span>
               <template v-if="item.type === 'core.weather'">
                 <div class="preview-weather">
                   <span>⛅</span><strong>21°</strong><small>{{ t('widgetGallery.samples.weather') }}</small>
@@ -187,6 +189,49 @@ function add(type: string) {
               <template v-else-if="item.type === 'core.countdown'">
                 <div class="preview-countdown">
                   <small>{{ t('widgetGallery.samples.countdownLabel') }}</small><strong>12</strong><span>{{ t('widgetGallery.samples.countdownDetail') }}</span>
+                </div>
+              </template>
+              <template v-else-if="item.type === 'core.focus'">
+                <div class="preview-workday preview-focus">
+                  <small>{{ t('focusTimer.focus') }}</small><strong>25:00</strong><span>{{ t('focusTimer.start') }}</span>
+                </div>
+              </template>
+              <template v-else-if="item.type === 'core.calculator'">
+                <div class="preview-keys">
+                  <strong>128 × 8 = 1,024</strong>
+                  <b v-for="key in ['+', '−', '×', '÷', '=']" :key="key">{{ key }}</b>
+                </div>
+              </template>
+              <template v-else-if="item.type === 'core.converter'">
+                <div class="preview-units">
+                  <b>1 <small>km</small></b><SvgIcon icon="panel-next-swap-horizontal" /><b>1,000 <small>m</small></b>
+                </div>
+              </template>
+              <template v-else-if="item.type === 'core.qr'">
+                <div class="preview-qr">
+                  <SvgIcon icon="panel-next-qr" />
+                  <span>{{ t('qrWidget.input') }}</span>
+                </div>
+              </template>
+              <template v-else-if="item.type === 'core.worldclock'">
+                <div class="preview-zones">
+                  <span v-for="(city, i) in ['taipei', 'london', 'newyork']" :key="city">
+                    {{ t(`worldClockWidget.cities.${city}`) }} <b>{{ ['20:30', '12:30', '07:30'][i] }}</b>
+                  </span>
+                </div>
+              </template>
+              <template v-else-if="item.type === 'core.habit'">
+                <div class="preview-habit">
+                  <strong>{{ t('habitWidget.week', { count: 5 }) }}</strong>
+                  <div><span v-for="i in 7" :key="i" :class="{ marked: i !== 2 && i !== 4 }">{{ i === 2 || i === 4 ? '·' : '✓' }}</span></div>
+                </div>
+              </template>
+              <template v-else-if="item.type === 'core.progress'">
+                <div class="preview-periods">
+                  <span v-for="(period, i) in ['day', 'week', 'month', 'year']" :key="period">
+                    {{ t(`progressWidget.${period}`) }}
+                    <i :style="{ width: `${[76, 52, 34, 68][i] }%` }" />
+                  </span>
                 </div>
               </template>
               <template v-else-if="item.type === 'core.workday'">
@@ -214,7 +259,7 @@ function add(type: string) {
                   <b>{{ t('todoWidget.title') }}</b><span>☑ {{ t('widgetGallery.samples.todo1') }}</span><span>□ {{ t('widgetGallery.samples.todo2') }}</span><span>□ {{ t('widgetGallery.samples.todo3') }}</span>
                 </div>
               </template>
-              <template v-else>
+              <template v-else-if="!meta[item.type]?.preview">
                 <div class="preview-generic">
                   <SvgIcon :icon="item.icon" /><span>{{ item.title }}</span>
                 </div>
@@ -291,6 +336,7 @@ function add(type: string) {
 .gallery-preview { position: relative; display: grid; place-items: center; height: 145px; overflow: hidden; border-radius: 15px 15px 0 0; padding: 14px 20px; color: #f8fafc; background: var(--pn-sidebar-active-background); color: var(--pn-color-text-primary); text-shadow: none; isolation: isolate; }
 .preview-kicker { position: absolute; top: 11px; right: 13px; color: var(--pn-color-text-muted); font-size: 9px; font-weight: 700; letter-spacing: .08em; }
 .gallery-preview > div { width: min(100%, 270px); }
+.gallery-preview > .rich-preview { position: absolute; inset: 0; width: 100%; height: 100%; container-type: size; }
 .preview-weather { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 14px; }
 .preview-weather > span { grid-row: span 2; font-size: 48px; }
 .preview-weather strong { font-size: 33px; line-height: 1; }
@@ -304,6 +350,28 @@ function add(type: string) {
 .preview-countdown strong { font-size: 56px; line-height: 1.1; }
 .preview-workday { display: flex; flex-direction: column; align-items: center; gap: 5px; }
 .preview-workday small, .preview-workday span { color: var(--pn-color-text-secondary); font-size: 11px; }
+.preview-focus span { padding: 3px 16px; border-radius: 20px; background: var(--pn-color-accent); color: var(--pn-color-surface); }
+.preview-keys, .preview-habit { display: grid; justify-content: center; gap: 6px; text-align: center; }
+.preview-keys { grid-template-columns: repeat(5, 28px); }
+.preview-keys strong { grid-column: 1 / -1; font-size: 20px; margin-bottom: 5px; }
+.preview-keys b, .preview-habit span { display: grid; place-items: center; height: 26px; border-radius: 7px; background: var(--pn-color-surface); }
+.preview-keys b:last-child, .preview-habit span.marked { background: var(--pn-color-accent); color: var(--pn-color-surface); }
+.preview-habit > div { display: flex; gap: 4px; margin-top: 5px; }
+.preview-habit span { width: 23px; height: 23px; border-radius: 50%; }
+.preview-units, .preview-qr { display: flex; align-items: center; justify-content: center; gap: 12px; }
+.preview-units { font-size: 20px; white-space: nowrap; }
+.preview-units small { font-size: 13px; }
+.preview-units svg { color: var(--pn-color-accent); font-size: 26px; }
+.preview-qr { flex-direction: column; gap: 5px; font-size: 12px; }
+.preview-qr svg { width: 70px; height: 70px; }
+.preview-periods, .preview-zones { display: grid; gap: 5px; padding-top: 10px; font-size: 12px; }
+.preview-zones span { display: flex; align-items: center; justify-content: space-between; padding: 0 8%; }
+.preview-zones b { font-size: 16px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.preview-periods span { display: grid; grid-template-columns: 37% 1fr; align-items: center; line-height: 1.2; }
+.preview-periods i { height: 7px; border-radius: 12px; background: var(--pn-color-accent); }
+.preview-periods span:nth-child(2) i { background: #469be8; }
+.preview-periods span:nth-child(3) i { background: #a78bfa; }
+.preview-periods span:nth-child(4) i { background: #f6a04e; }
 .preview-workday strong { font-size: clamp(24px, 3vw, 38px); font-variant-numeric: tabular-nums; letter-spacing: -.04em; }
 .preview-calendar b { display: block; margin-bottom: 9px; font-size: 14px; }
 .preview-calendar > div { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }

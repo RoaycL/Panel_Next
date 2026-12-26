@@ -2,6 +2,15 @@ import type { Router } from 'vue-router'
 import { useAuthStore } from '@/store'
 import { useUserStore } from '@/store/modules/user'
 import { openExtensionLogin } from '@/runtime/extensionLogin'
+import { needsSessionRefresh } from '@/store/modules/auth/expiry'
+import { probePublicAccount } from '@/api/system/user'
+import type { AuthInfo } from '@/api/system/user'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    publicAccount?: AuthInfo
+  }
+}
 
 export function setupPageGuard(router: Router) {
   router.beforeEach(async (to, from, next) => {
@@ -23,14 +32,20 @@ export function setupPageGuard(router: Router) {
       return
     }
 
-    // Refresh near access expiry. A still-valid extension session from an
-    // older release is also refreshed once so the server can upgrade it to a
-    // revocable, non-expiring extension session.
-    const accessExpiry = Date.parse(authStore.accessExpiresAt ?? '')
-    const needsExtensionUpgrade = __PANEL_RUNTIME__ === 'extension'
-      && new Date(authStore.refreshExpiresAt ?? '').getUTCFullYear() < 9999
+    // Resolve a private Web root before downloading the dashboard chunks.
+    // Pass the public response through this navigation only, never a global cache.
+    if (__PANEL_RUNTIME__ === 'web' && to.name === 'Home' && !authStore.token) {
+      const account = await probePublicAccount()
+      if (!authStore.token && account === null) {
+        next({ name: 'login', replace: true })
+        return
+      }
+      if (!authStore.token && account)
+        to.meta.publicAccount = account
+    }
+
     const cachedExtensionHome = __PANEL_RUNTIME__ === 'extension' && to.name === 'Home'
-    if (!cachedExtensionHome && authStore.authMode === 'device' && authStore.token && (!Number.isFinite(accessExpiry) || accessExpiry - Date.now() < 60_000 || needsExtensionUpgrade)) {
+    if (!cachedExtensionHome && authStore.authMode === 'device' && authStore.token && needsSessionRefresh(authStore, __PANEL_RUNTIME__)) {
       const refreshed = await authStore.refreshSession()
       if (!refreshed && !authStore.token) {
         // Extension 新标签页必须始终可作为访客主页打开；登录仅由用户点击头像触发。

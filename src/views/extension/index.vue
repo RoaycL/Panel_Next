@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { dashboardTools } from '@/widgets/builtin/dashboardTools'
+import type { Ref } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   NDropdown,
   NModal,
@@ -11,16 +14,18 @@ import { t } from '@/locales'
 import type { WidgetDisplayGroup } from '@/widgets/stack'
 import type { WidgetInstance, WidgetSize } from '@/widgets/types'
 import WidgetStackHost from '@/widgets/WidgetStackHost.vue'
+import { WEB_WIDGET_VISITOR, WIDGET_STORAGE_OWNER } from '@/widgets/context'
 import { generateWidgetInstanceId } from '@/widgets/builtins'
 import { resizeInstanceToWithinBounds, resolveWidgetSize, serializeWidgetLayout, widgetRegistry } from '@/widgets/registry'
-import { applyWidgetDisplayOrder, buildWidgetDisplayGroups, canStackWidgets, normalizeWidgetStacks, stackWidgets, unstackWidget } from '@/widgets/stack'
+import { applyWidgetDisplayOrder, buildStackMenus, buildWidgetDisplayGroups, normalizeWidgetStacks, stackWidgets, unstackWidget } from '@/widgets/stack'
 import { useWidgetGridResize } from '@/widgets/useGridResize'
 import SvgIcon from '@/components/common/SvgIcon/index.vue'
 import ItemIcon from '@/components/common/ItemIcon/index.vue'
 import ProfileAvatar from '@/components/common/ProfileAvatar/index.vue'
 import { useAppStore, useAuthStore, usePanelState, useUserStore } from '@/store'
 import { getStorage as getAuthStorage } from '@/store/modules/auth/helper'
-import type { AuthState } from '@/store/modules/auth'
+import { needsSessionRefresh } from '@/store/modules/auth/expiry'
+import { passwordChangeRequired } from '@/runtime/passwordChange'
 import { getLocalState as getLocalUserState } from '@/store/modules/user/helper'
 import { getLocalState as getLocalPanelState } from '@/store/modules/panel/helper'
 import { VisitMode } from '@/enums/auth'
@@ -31,25 +36,26 @@ import { EXTENSION_APPEARANCE_KEY, EXTENSION_WIDGETS_KEY, processPendingWidgetCl
 import { packageRevision } from '@/packages/manager'
 import { useTheme } from '@/themes/context'
 import { themeRegistry } from '@/themes/registry'
-import { resolveThemeWallpaper } from '@/themes/wallpaper'
-import { useLoadedWallpaper } from '@/runtime/wallpaperLoader'
-import type { ExtensionBookmarkLayout, ExtensionPageLayout, ExtensionSearchEngineId } from '@/runtime/extensionAppearance'
+import { resolveThemeWallpaper, withDashboardWallpaper } from '@/themes/wallpaper'
+import { preloadWallpaper, useLoadedWallpaper } from '@/runtime/wallpaperLoader'
+import type { ExtensionBookmarkLayout, ExtensionPageLayout, ExtensionSearchEngineId, ExtensionWidgetPreferences } from '@/runtime/extensionAppearance'
 import { enqueueAppearanceSave } from '@/themes/appearanceSaveQueue'
 import { resolveSyncedWallpaper, saveAndSyncExtensionWallpaper } from '@/runtime/extensionWallpaper'
-import { receiveSharedSettings, stageWidgetSettings } from '@/runtime/sharedSettings'
+import { flushLatestSettings, receiveSharedSettings, settingsSyncState, stageWidgetSettings } from '@/runtime/sharedSettings'
 import ThemeIcon from '@/themes/ThemeIcon.vue'
 import brandLogo from '@/assets/logo.svg'
-import { BOOTSTRAP_SNAPSHOT_KEY_PREFIX, readBootstrapSnapshot, refreshBootstrapSnapshot } from '@/sync/bootstrapCache'
-import { onSyncConflict, setSyncRevision } from '@/sync/revision'
+import { BOOTSTRAP_SNAPSHOT_KEY_PREFIX, readBootstrapSnapshot, refreshBootstrapSnapshot, updateBootstrapAccount } from '@/sync/bootstrapCache'
+import { knownSyncRevision, onSyncConflict, setSyncRevision } from '@/sync/revision'
 import { beginSyncActivity } from '@/sync/activity'
 import { replayOfflineQueue } from '@/sync/offlineReplay'
 import { getPendingMutationCount, OFFLINE_QUEUE_KEY_PREFIX, onOfflineQueueChanged, readOfflineQueue } from '@/sync/offlineQueue'
 import GroupIcon from '@/components/common/GroupIcon/index.vue'
 import type { ConflictDescriptor, ConflictResolutionChoice } from '@/sync/conflictResolver'
-import { getBootstrap, waitForSyncChange } from '@/api/sync'
-import { deletes as deleteGroups, edit as editGroup, getList as getGroupList } from '@/api/panel/itemIconGroup'
+import { waitForSyncChange } from '@/api/sync'
+import { deleteIfEmpty, edit as editGroup, getList as getGroupList } from '@/api/panel/itemIconGroup'
 import { deletes as deleteItems, edit as editItem, getListByGroupId, saveSort as saveItemSort } from '@/api/panel/itemIcon'
 import type { DashboardGroup } from '@/dashboard/core'
+import type { QuickTarget } from '@/dashboard/quickFind'
 import { createDashboardState, createItemSortRequest, isDesktopGroup, resolveItemUrl, sortDashboardGroups } from '@/dashboard/core'
 import { rememberBootWallpaper } from '@/runtime/extension'
 import { setTitle, updateLocalUserInfo } from '@/utils/cmn'
@@ -58,7 +64,7 @@ import { isLegacyBrandedFooter } from '@/utils/branding'
 import { defaultFooterHtml } from '@/utils/defaultFooter'
 import { clampNightDim } from '@/themes/nightDim'
 import SearchHistoryPanel from '@/components/common/SearchHistoryPanel.vue'
-import { addSearchHistory } from '@/runtime/searchHistory'
+import { addSearchHistory, preserveUnassignedHistory, readLocalHistory, searchHistoryKey, writeLocalHistory } from '@/runtime/searchHistory'
 import { VueDraggable } from 'vue-draggable-plus'
 import { ICON_PRESETS, createPresetIcon } from '@/icons/presets'
 
@@ -67,6 +73,7 @@ import SvgSrcBing from '@/assets/search_engine_svg/bing.svg'
 import SvgSrcGoogle from '@/assets/search_engine_svg/google.svg'
 
 const UserHubModal = defineAsyncComponent(() => import('./components/UserHubModal.vue'))
+const QuickFind = defineAsyncComponent(() => import('./components/QuickFind.vue'))
 const EditItem = defineAsyncComponent(() => import('@/views/home/components/EditItem/index.vue'))
 const ItemGroupManage = defineAsyncComponent(() => import('@/components/apps/ItemGroupManage/index.vue'))
 const WallpaperLibraryModal = defineAsyncComponent(() => import('@/components/common/WallpaperLibraryModal/index.vue'))
@@ -79,6 +86,19 @@ const ms = useMessage()
 const dialog = useDialog()
 const appStore = useAppStore()
 const panelState = usePanelState()
+const authStore = useAuthStore()
+const runtime = getRuntime()
+// Guests never receive a bootstrap snapshot. Restore local appearance before
+// the first wallpaper watcher can clear the pre-painted new-tab background.
+if (runtime.kind === 'extension' && !authStore.token) {
+  const appearance = readExtensionAppearance()
+  if (appearance) {
+    // Layouts and shared settings have their own account-scoped loaders.
+    delete appearance.sharedPreferences
+    delete appearance.widgets
+    panelState.applyPanelConfig(appearance, { surface: 'extension', mode: appStore.theme ?? 'auto' })
+  }
+}
 const wallpaperTheme = useTheme()
 const requestedWallpaper = computed(() => {
   void packageRevision.value
@@ -93,15 +113,19 @@ const wallpaperMask = computed(() => 1 - (1 - (panelState.panelConfig.background
 watch(() => [activeWallpaper.value, wallpaperMask.value] as const, ([url, mask]) => {
   rememberBootWallpaper(url, mask)
 }, { immediate: true })
-const authStore = useAuthStore()
 const userStore = useUserStore()
-const runtime = getRuntime()
 // The web panel renders this same dashboard; only session, cache and footer
 // behaviour differ between the two runtimes.
 const isWebRuntime = runtime.kind === 'web'
 // Web visitors browse the public account read-only; the extension's guest
 // mode keeps arranging its local starter page.
 const canArrangeDashboard = computed(() => !isWebRuntime || authStore.visitMode === VisitMode.VISIT_MODE_LOGIN)
+// Remount widgets on web sign-in/out, even when both views use the same
+// public account and widget IDs. The extension keeps its local guest layout.
+const widgetVisitor = computed(() => isWebRuntime && (!authStore.token || authStore.visitMode !== VisitMode.VISIT_MODE_LOGIN)
+  ? String(authStore.userInfo?.id ?? 'pending')
+  : '')
+provide(WEB_WIDGET_VISITOR, widgetVisitor)
 const extensionProfileName = computed(() => authStore.userInfo?.name?.trim() || authStore.userInfo?.username?.trim() || '访客')
 const extensionAvatarUrl = computed(() => runtime.resolveUrl(authStore.userInfo?.headImage?.trim() || ''))
 if (!authStore.token && authStore.visitMode !== VisitMode.VISIT_MODE_PUBLIC)
@@ -155,59 +179,50 @@ const showWallpaperModal = ref(false)
 const showWidgetManager = ref(false)
 const showIconGallery = ref(false)
 const addCenterSection = ref<'sites' | 'widgets'>('sites')
-function openAddCenter(section: 'sites' | 'widgets' = 'sites') {
+const addCenterQuery = ref('')
+function openAddCenter(section: 'sites' | 'widgets' = 'sites', query = '') {
+  addCenterQuery.value = query
   addCenterSection.value = section
   showIconGallery.value = true
 }
 const showGroupManager = ref(false)
-const widgetPreferences = ref(readExtensionWidgets())
-const sidebarPosition = computed({
-  get: () => widgetPreferences.value.sidebarPosition,
-  set: (value: 'left' | 'right') => { widgetPreferences.value.sidebarPosition = value },
-})
-const sidebarAutoHide = computed({
-  get: () => widgetPreferences.value.sidebarAutoHide,
-  set: (value: boolean) => { widgetPreferences.value.sidebarAutoHide = value },
-})
-const sidebarWheelSwitch = computed({
-  get: () => widgetPreferences.value.sidebarWheelSwitch,
-  set: (value: boolean) => { widgetPreferences.value.sidebarWheelSwitch = value },
-})
-const sidebarDensity = computed({
-  get: () => widgetPreferences.value.sidebarDensity,
-  set: (value: 'compact' | 'comfortable') => { widgetPreferences.value.sidebarDensity = value },
-})
-const extensionClockEnabled = computed({
-  get: () => widgetPreferences.value.clock,
-  set: (value: boolean) => { widgetPreferences.value.clock = value },
-})
-const extensionClockSeconds = computed({
-  get: () => widgetPreferences.value.clockSeconds,
-  set: (value: boolean) => { widgetPreferences.value.clockSeconds = value },
-})
-const extensionClockDate = computed({
-  get: () => widgetPreferences.value.clockDate,
-  set: (value: boolean) => { widgetPreferences.value.clockDate = value },
-})
-const extensionClockHourCycle = computed({
-  get: () => widgetPreferences.value.clockHourCycle,
-  set: (value: '12' | '24') => { widgetPreferences.value.clockHourCycle = value },
-})
-const extensionSearchEnabled = computed({
-  get: () => widgetPreferences.value.search,
-  set: (value: boolean) => { widgetPreferences.value.search = value },
-})
-const extensionSearchOpenMode = computed({
-  get: () => widgetPreferences.value.searchOpenMode,
-  set: (value: 'current' | 'tab') => { widgetPreferences.value.searchOpenMode = value },
-})
-const extensionSearchHistoryEnabled = computed({
-  get: () => widgetPreferences.value.searchHistoryEnabled,
-  set: (value: boolean) => {
-    widgetPreferences.value.searchHistoryEnabled = value
-    if (!value) widgetPreferences.value.searchHistory = []
-  },
-})
+function readLocalWidgetPreferences() {
+  const preferences = readExtensionWidgets()
+  if (preferences.searchHistory.length) {
+    void preserveUnassignedHistory(runtime.storage, runtime.getServerOrigin(), preferences.searchHistory)
+      .catch(() => ms.warning('旧版搜索记录无法单独保存，请检查浏览器存储空间'))
+    preferences.searchHistory = []
+  }
+  return preferences
+}
+const widgetPreferences: Ref<ExtensionWidgetPreferences> = ref(readLocalWidgetPreferences())
+// Only explicit UI edits enter the pending delta. Replacing preferences from
+// another tab or a server response must never be interpreted as a local edit.
+const dirtyPreferenceKeys = new Set<keyof ExtensionWidgetPreferences>()
+function preference<K extends keyof ExtensionWidgetPreferences>(key: K) {
+  return computed({
+    get: () => widgetPreferences.value[key],
+    set: (value: ExtensionWidgetPreferences[K]) => {
+      if (widgetPreferences.value[key] === value) return
+      widgetPreferences.value[key] = value
+      dirtyPreferenceKeys.add(key)
+      if (key === 'searchHistoryEnabled' && !value) clearSearchHistory()
+      scheduleSaveExtensionWidgets(150)
+    },
+  })
+}
+const sidebarPosition = preference('sidebarPosition')
+const sidebarAutoHide = preference('sidebarAutoHide')
+const sidebarWheelSwitch = preference('sidebarWheelSwitch')
+const sidebarDensity = preference('sidebarDensity')
+const extensionClockEnabled = preference('clock')
+const extensionClockSeconds = preference('clockSeconds')
+const extensionClockDate = preference('clockDate')
+const extensionClockHourCycle = preference('clockHourCycle')
+const extensionSearchEnabled = preference('search')
+const extensionSearchEngineId = preference('searchEngineId')
+const extensionSearchOpenMode = preference('searchOpenMode')
+const extensionSearchHistoryEnabled = preference('searchHistoryEnabled')
 const extensionWidgetInstances = ref<WidgetInstance[]>([])
 const extensionQuarantinedWidgets = ref<unknown[]>([])
 const extensionWidgetSettingsVisible = ref(false)
@@ -220,7 +235,8 @@ let loadedWidgetPageKey: string | null = null
 let isLoadingWidgetPage = false
 let widgetSaveGeneration = 0
 const dirtyPageLayoutKeys = new Set<string>()
-// Groups created in this tab may stay empty; see removeEmptyGroups.
+const dirtyBookmarkKeys = new Set<string>()
+// Keep a newly created group until its first item has been added.
 const keptEmptyGroupIds = new Set<number>()
 let groupIdsBeforeManager: Set<number> | null = null
 let removingEmptyGroups = false
@@ -253,10 +269,12 @@ async function persistExtensionWidgets(): Promise<boolean> {
     syncLoadedWidgetPageLayout()
     const generation = widgetSaveGeneration
     const changedPageKeys = [...dirtyPageLayoutKeys]
-    const success = await saveExtensionWidgets(widgetPreferences.value, changedPageKeys)
+    const success = await saveExtensionWidgets(widgetPreferences.value, changedPageKeys, [...dirtyBookmarkKeys], [...dirtyPreferenceKeys])
     if (success) {
       if (generation === widgetSaveGeneration) {
         dirtyPageLayoutKeys.clear()
+        dirtyBookmarkKeys.clear()
+        dirtyPreferenceKeys.clear()
         isWidgetLayoutDirty.value = false
       }
       return true
@@ -275,7 +293,7 @@ function scheduleSaveExtensionWidgets(delay = 300) {
   // A web visitor only views the public account's layout; never keep it.
   if (!canArrangeDashboard.value)
     return
-  stageWidgetSettings(widgetPreferences.value)
+  stageWidgetSettings(widgetPreferences.value, [...dirtyPageLayoutKeys], [...dirtyBookmarkKeys], [...dirtyPreferenceKeys])
   widgetSaveGeneration += 1
   isWidgetLayoutDirty.value = true
   if (saveTimer)
@@ -302,7 +320,6 @@ function loadExtensionWidgetLayout(layout: unknown, pageKey: string) {
     extensionWidgetInstances.value = result.layout.widgets
     extensionQuarantinedWidgets.value = result.quarantinedWidgets
     loadedWidgetPageKey = pageKey
-    isWidgetLayoutDirty.value = false
     if (result.issues.length)
       console.warn('Quarantined incompatible extension widgets.', result.issues)
   }
@@ -310,7 +327,6 @@ function loadExtensionWidgetLayout(layout: unknown, pageKey: string) {
     extensionWidgetInstances.value = []
     extensionQuarantinedWidgets.value = []
     loadedWidgetPageKey = pageKey
-    isWidgetLayoutDirty.value = false
     console.warn('Invalid extension widget layout was ignored.', error)
   }
   finally {
@@ -325,25 +341,6 @@ watch(extensionWidgetInstances, () => {
     scheduleSaveExtensionWidgets(300)
   }
 }, { deep: true, flush: 'sync' })
-
-// 监听固定组件偏好开关
-watch([
-  () => widgetPreferences.value.clock,
-  () => widgetPreferences.value.clockSeconds,
-  () => widgetPreferences.value.clockDate,
-  () => widgetPreferences.value.clockHourCycle,
-  () => widgetPreferences.value.search,
-  () => widgetPreferences.value.searchEngineId,
-  () => widgetPreferences.value.searchOpenMode,
-  () => widgetPreferences.value.searchHistoryEnabled,
-  () => JSON.stringify(widgetPreferences.value.searchHistory),
-  () => widgetPreferences.value.sidebarPosition,
-  () => widgetPreferences.value.sidebarAutoHide,
-  () => widgetPreferences.value.sidebarWheelSwitch,
-  () => widgetPreferences.value.sidebarDensity,
-], () => {
-  scheduleSaveExtensionWidgets(150)
-})
 
 const extensionWidgetAddedCounts = computed(() => extensionWidgetInstances.value.reduce<Record<string, number>>((counts, instance) => {
   counts[instance.type] = (counts[instance.type] ?? 0) + 1
@@ -429,6 +426,7 @@ watch(extensionWidgetEditMode, (isEditing) => {
   }
 })
 
+let resizingPage: string | null = null
 const extensionWidgetGridRef = ref<HTMLElement | null>(null)
 const {
   activeWidgetId: resizingExtensionWidgetId,
@@ -437,19 +435,23 @@ const {
   onStart: () => {
     // Pointermove only updates the visual preview. Serializing the complete
     // page layout on every pixel/grid step causes visible resize jank.
+    resizingPage = loadedWidgetPageKey
     isPreviewingWidgetResize.value = true
   },
-  onPreview: () => {
-    isWidgetLayoutDirty.value = true
-  },
   async onCommit(instance, previous) {
-    isWidgetLayoutDirty.value = true
-    if (!await persistExtensionWidgets()) {
+    const page = resizingPage
+    if (!page || page !== loadedWidgetPageKey || !extensionWidgetInstances.value.includes(instance)) return
+    syncLoadedWidgetPageLayout(page, true)
+    scheduleSaveExtensionWidgets(0)
+    const generation = widgetSaveGeneration
+    if (!await persistExtensionWidgets() && generation === widgetSaveGeneration && page === loadedWidgetPageKey) {
       instance.size = { ...previous }
-      isWidgetLayoutDirty.value = true
+      syncLoadedWidgetPageLayout(page, true)
+      scheduleSaveExtensionWidgets()
     }
   },
   onFinish: () => {
+    resizingPage = null
     isPreviewingWidgetResize.value = false
   },
 })
@@ -460,20 +462,8 @@ function toggleExtensionWidgetHidden(instance: WidgetInstance) {
   void persistExtensionWidgets()
 }
 
-function extensionWidgetStackTargetOptions(instance: WidgetInstance) {
-  const seen = new Set<string>()
-  return extensionWidgetInstances.value.flatMap((target) => {
-    const key = target.stack?.id ?? target.id
-    if (seen.has(key) || !canStackWidgets(extensionWidgetInstances.value, instance.id, target.id))
-      return []
-    seen.add(key)
-    const count = target.stack ? extensionWidgetInstances.value.filter(candidate => candidate.stack?.id === target.stack?.id).length : 1
-    return [{
-      key: target.id,
-      label: count > 1 ? `${widgetDefinitionTitle(widgetRegistry.get(target.type) ?? { type: target.type })} (${count})` : widgetDefinitionTitle(widgetRegistry.get(target.type) ?? { type: target.type }),
-    }]
-  })
-}
+const stackMenus = computed(() => buildStackMenus(extensionWidgetInstances.value,
+  type => widgetDefinitionTitle(widgetRegistry.get(type) ?? { type })))
 
 function replaceActivePageOrderKeys(removedKeys: readonly string[], replacementKeys: readonly string[]) {
   const pageKey = loadedWidgetPageKey
@@ -528,6 +518,8 @@ function confirmRemoveExtensionWidget(index: number) {
   const target = extensionWidgetInstances.value[index]
   if (!target)
     return
+  const page = loadedWidgetPageKey
+  const scope = authStore.captureSession()
   const targetTitle = widgetDefinitionTitle(widgetRegistry.get(target.type) ?? { type: target.type })
   dialog.warning({
     title: t('widgetLayout.removeConfirmTitle'),
@@ -535,21 +527,21 @@ function confirmRemoveExtensionWidget(index: number) {
     positiveText: t('common.confirm') || '确定',
     negativeText: t('common.cancel') || '取消',
     onPositiveClick: async () => {
-      await executeRemoveExtensionWidget(target.id)
+      if (page && page === loadedWidgetPageKey && authStore.isSessionCurrent(scope))
+        await executeRemoveExtensionWidget(target.id)
     },
   })
 }
 
 async function executeRemoveExtensionWidget(instanceId: string) {
-  if (isRemovingWidget.value)
-    return
+  if (isRemovingWidget.value || !loadedWidgetPageKey) return
+  const removedFromPage = loadedWidgetPageKey
+  const scope = authStore.captureSession()
+  const current = () => !isDisposed && removedFromPage === loadedWidgetPageKey && authStore.isSessionCurrent(scope)
   isRemovingWidget.value = true
-  if (saveTimer) {
-    clearTimeout(saveTimer)
-    saveTimer = null
-  }
-
   try {
+    if (isWidgetLayoutDirty.value && !await persistExtensionWidgets()) return
+    if (!current()) return
     const result = await removeExtensionWidgetFlow(
       extensionWidgetInstances.value,
       instanceId,
@@ -558,9 +550,8 @@ async function executeRemoveExtensionWidget(instanceId: string) {
       loadedWidgetPageKey ?? undefined,
     )
 
+    if (!current()) return
     if (!result.success) {
-      // 布局保存失败：恢复 UI
-      extensionWidgetInstances.value = result.updatedInstances
       ms.error(t('widgetLayout.saveFail'))
       return
     }
@@ -588,7 +579,7 @@ async function executeRemoveExtensionWidget(instanceId: string) {
     }
     const pageGroupId = Number(loadedWidgetPageKey?.split(':').pop())
     if (!extensionWidgetInstances.value.length && Number.isSafeInteger(pageGroupId))
-      void removeEmptyGroups([pageGroupId])
+      void removeEmptyGroup(pageGroupId)
   }
   catch (error) {
     console.error('Failed to execute remove widget flow.', error)
@@ -607,9 +598,30 @@ function extensionWidgetCellStyle(instance: { size: WidgetInstance['size'] }) {
   }
 }
 
+let wallpaperChoice = 0
+async function applyWidgetWallpaper(url: string) {
+  const request = ++wallpaperChoice
+  const previous = requestedWallpaper.value
+  const { themeId, resolvedMode } = wallpaperTheme
+  const account = authStore.userInfo?.id
+  const origin = runtime.getServerOrigin()
+  // The card thumbnail and the full-size wallpaper use different URLs.
+  await preloadWallpaper(url, 12000)
+  if (request !== wallpaperChoice || previous !== requestedWallpaper.value
+    || themeId !== wallpaperTheme.themeId || resolvedMode !== wallpaperTheme.resolvedMode
+    || account !== authStore.userInfo?.id || origin !== runtime.getServerOrigin()) return
+  await handleWallpaperSelect(url)
+}
+
 async function handleWallpaperSelect(url: string) {
-  const previousBg = panelState.panelConfig.backgroundImageSrc
-  panelState.panelConfig.backgroundImageSrc = url
+  const request = ++wallpaperChoice
+  const config = panelState.panelConfig
+  const previousBg = config.backgroundImageSrc
+  const previousTheme = config.theme
+  const selection = previousTheme ?? themeRegistry.createSelection('core.default', 'auto')
+  config.theme = withDashboardWallpaper(selection, themeRegistry.get(selection.themeId), wallpaperTheme.resolvedMode, url, previousBg)
+  const appliedTheme = config.theme
+  config.backgroundImageSrc = url
   // 经统一外观保存队列串行化，避免与主题/墙纸/布局整份写入交错覆盖。
   await enqueueAppearanceSave(async () => {
     try {
@@ -622,8 +634,10 @@ async function handleWallpaperSelect(url: string) {
     catch (error) {
       // Do not overwrite a newer appearance change that happened while this
       // save was awaiting extension storage.
-      if (panelState.panelConfig.backgroundImageSrc === url)
-        panelState.panelConfig.backgroundImageSrc = previousBg
+      if (request === wallpaperChoice && config === panelState.panelConfig && config.backgroundImageSrc === url) {
+        config.backgroundImageSrc = previousBg
+        if (config.theme === appliedTheme) config.theme = previousTheme
+      }
       ms.error('保存壁纸设置失败，请重试')
       console.error('Failed to save wallpaper preference:', error)
     }
@@ -679,7 +693,7 @@ function handleVisibilityChange() {
     syncWatchController?.abort()
   }
   else {
-    void refreshBootstrap().then(startSyncWatch)
+    void refreshBootstrap(true).then(startSyncWatch)
   }
 }
 
@@ -714,6 +728,32 @@ const isSearchFocused = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const searchHistoryPanelRef = ref<InstanceType<typeof SearchHistoryPanel> | null>(null)
 const searchHistoryDismissed = ref(false)
+const signedIn = computed(() => Boolean(authStore.token) && authStore.visitMode === VisitMode.VISIT_MODE_LOGIN)
+const historyKey = computed(() => searchHistoryKey(runtime.getServerOrigin(),
+  isWebRuntime || signedIn.value ? authStore.userInfo?.id : undefined, signedIn.value))
+const localSearchHistory = ref<string[]>([])
+function refreshSearchHistory() {
+  localSearchHistory.value = widgetPreferences.value.searchHistoryEnabled ? readLocalHistory(runtime.storage, historyKey.value) : []
+}
+watch(historyKey, () => {
+  searchQuery.value = ''
+  isSearchFocused.value = false
+  refreshSearchHistory()
+}, { immediate: true, flush: 'sync' })
+watch(() => widgetPreferences.value.searchHistoryEnabled, refreshSearchHistory)
+function updateSearchHistory(entries: string[]) {
+  const key = historyKey.value
+  localSearchHistory.value = entries
+  void writeLocalHistory(runtime.storage, key, entries).catch(() => {
+    if (key !== historyKey.value) return
+    refreshSearchHistory()
+    ms.warning('搜索历史保存失败，请检查浏览器存储空间')
+  })
+}
+function removeSearchHistory(query: string) {
+  updateSearchHistory(readLocalHistory(runtime.storage, historyKey.value).filter(item => item !== query))
+}
+
 // Only the text field opens history; the engine picker and its menu share the
 // section's focus but must not pop the history panel over the engine list.
 function handleSearchFocusIn(event: FocusEvent) {
@@ -748,11 +788,11 @@ const engineDropdownOptions = computed(() => {
 function handleSelectEngine(key: string) {
   const found = searchEngines.find(e => e.id === key)
   if (found)
-    widgetPreferences.value.searchEngineId = found.id
+    extensionSearchEngineId.value = found.id
 }
 
 function clearSearchHistory() {
-  widgetPreferences.value.searchHistory = []
+  updateSearchHistory([])
 }
 
 function directHttpUrl(query: string): string | null {
@@ -776,7 +816,7 @@ function handleSearchSubmit() {
   if (!query)
     return
   if (widgetPreferences.value.searchHistoryEnabled) {
-    widgetPreferences.value.searchHistory = addSearchHistory(widgetPreferences.value.searchHistory, query)
+    updateSearchHistory(addSearchHistory(readLocalHistory(runtime.storage, historyKey.value), query))
   }
   searchHistoryDismissed.value = true
   const targetUrl = directHttpUrl(query) ?? currentEngine.value.url.replace('%s', encodeURIComponent(query))
@@ -805,6 +845,7 @@ const defaultPresetGroups: DashboardGroup[] = [
 
 type ExtensionSyncStatus = 'idle' | 'syncing' | 'online' | 'cached' | 'offline' | 'error'
 const extensionSyncStatus = ref<ExtensionSyncStatus>('syncing')
+const snapshotWarning = ref('')
 const syncRevision = ref<Sync.Revision>('0')
 const extensionSyncPresentation = computed(() => {
   const states: Record<ExtensionSyncStatus, { label: string, tone: string }> = {
@@ -821,6 +862,17 @@ const extensionSyncPresentation = computed(() => {
 // A signed-in extension paints its cached groups on mount, so starter sites
 // would only flash (and slide away) before the user's own pages appear.
 const groups = ref<DashboardGroup[]>(isWebRuntime || authStore.token ? [] : defaultPresetGroups)
+provide(dashboardTools, {
+  groups: () => groups.value.filter(isDesktopGroup),
+  canManage: () => authStore.visitMode === VisitMode.VISIT_MODE_LOGIN && Boolean(authStore.token),
+  open: handleCardClick,
+  edit: openCardEditor,
+  add: () => openAddCenter(),
+  manage: openGroupManager,
+  login: goToIconLogin,
+  setWallpaper: applyWidgetWallpaper,
+  gallery: () => { showWallpaperModal.value = true },
+})
 // Until the user picks a page, startup and sync always land on the first group.
 let followFirstGroup = true
 function showPresetGroups() {
@@ -828,7 +880,11 @@ function showPresetGroups() {
   groups.value = defaultPresetGroups.map(group => ({ ...group, items: [...(group.items ?? [])] }))
 }
 const groupsReady = ref(!authStore.token && !isWebRuntime)
-let isRefreshing = false
+let refreshInFlight: Promise<void> | null = null
+let refreshRequested: 'full' | 'check' | null = null
+let verifiedRevision: Sync.Revision | null = null
+let initialPublicAccount = useRoute().meta.publicAccount
+let publicAccountId: number | undefined
 
 /** Signed out: the extension shows starter sites. The web panel shows the
  * server's public account; without one the request layer opens the login page. */
@@ -836,29 +892,45 @@ async function showSignedOutDashboard() {
   authStore.setVisitMode(VisitMode.VISIT_MODE_PUBLIC)
   if (!isWebRuntime) {
     showPresetGroups()
+    snapshotWarning.value = ''
     groupsReady.value = true
     extensionSyncStatus.value = navigator.onLine ? 'idle' : 'offline'
     return
   }
-  groups.value = []
+  const scope = authStore.captureSession()
+  const current = () => !isDisposed && authStore.isSessionCurrent(scope)
+  if (!publicAccountId)
+    groups.value = []
   try {
-    await updateLocalUserInfo()
+    // Reuse only the successful probe from this navigation. Revalidate on focus.
+    const initial = initialPublicAccount
+    initialPublicAccount = undefined
+    const visitor = await updateLocalUserInfo(initial)
+    if (!current()) return
+    if (visitor.id !== publicAccountId || authStore.visitMode !== VisitMode.VISIT_MODE_PUBLIC)
+      groups.value = []
     if (authStore.visitMode === VisitMode.VISIT_MODE_PUBLIC) {
+      publicAccountId = visitor.id
       // Show the public account's look and page layouts, held in memory only.
-      await panelState.updatePanelConfigByCloud()
+      await panelState.updatePanelConfigByCloud(current)
+      if (!current()) return
       const shared = panelState.panelConfig.sharedPreferences?.widgets
-      if (shared)
-        widgetPreferences.value = { ...readExtensionWidgets(JSON.stringify(shared)), searchHistory: widgetPreferences.value.searchHistory }
+      // Never fall back to a previously signed-in user's cached pages.
+      widgetPreferences.value = { ...readExtensionWidgets(JSON.stringify(shared ?? {})), searchHistory: [] }
     }
-    if (authStore.visitMode === VisitMode.VISIT_MODE_PUBLIC && await loadDirectFromApi()) {
+    if (authStore.visitMode === VisitMode.VISIT_MODE_PUBLIC && await loadDirectFromApi(current)) {
       extensionSyncStatus.value = 'idle'
       applyWebTitle()
       return
     }
   }
   catch (error) {
-    console.warn('Unable to load the public dashboard.', error)
+    if (!current()) return
+    publicAccountId = undefined
+    groups.value = []
+    console.warn('[dashboard.public] load failed', error instanceof Error ? error.name : 'unknown')
   }
+  if (!current()) return
   groupsReady.value = true
   extensionSyncStatus.value = navigator.onLine ? 'error' : 'offline'
 }
@@ -876,15 +948,28 @@ function applyWebTitle() {
     setTitle(panelState.panelConfig.logoText)
 }
 
-async function applyBootstrapData(data: Sync.BootstrapResponseV1) {
-  if (isWidgetLayoutDirty.value && !await persistExtensionWidgets())
-    return
+async function applyBootstrapData(data: Sync.BootstrapResponseV1, scope = authStore.captureSession(), resetFrom?: Sync.Revision) {
+  if (!scope.signedIn || (scope.accountId && data.account.id !== scope.accountId))
+    return false
+  if (isWidgetLayoutDirty.value && !await persistExtensionWidgets()) {
+    if (authStore.isSessionCurrent(scope)) extensionSyncStatus.value = 'error'
+    return false
+  }
+  // Both a save and the shared-settings lock can span another tab's
+  // refresh. Commit groups and the editing cursor together, or neither.
+  const current = () => {
+    if (isDisposed || !authStore.isSessionCurrent(scope)) return false
+    const cursor = knownSyncRevision()
+    if (resetFrom) return cursor === resetFrom && BigInt(syncRevision.value) <= BigInt(resetFrom)
+    return BigInt(data.revision) >= BigInt(syncRevision.value) && (!cursor || BigInt(data.revision) >= BigInt(cursor))
+  }
+  if (!current()) return false
   const dashboard = createDashboardState(data)
-  setSyncRevision(dashboard.revision)
+  const sharedConfig = await receiveSharedSettings(dashboard.panelConfig, dashboard.account.id, dashboard.revision, current)
+  if (!current()) return false
+  setSyncRevision(dashboard.revision, { authoritative: Boolean(resetFrom) })
   syncRevision.value = dashboard.revision
-  authStore.setUserInfo(dashboard.account)
-  const sharedConfig = receiveSharedSettings(dashboard.panelConfig, dashboard.account.id, dashboard.revision)
-  widgetPreferences.value = readExtensionWidgets()
+  widgetPreferences.value = readLocalWidgetPreferences()
   const localAppearance = sharedConfig.sharedPreferences ? null : readExtensionAppearance()
   // 统一外观入口：每个入口只在 store.applyPanelConfig 内部跑一次 preparePanelAppearance，
   // 并只在 Extension 端把清理/迁移后的配置写回 EXTENSION_APPEARANCE_KEY（自带字节去重）。
@@ -922,86 +1007,121 @@ async function applyBootstrapData(data: Sync.BootstrapResponseV1) {
   // Runs after setup, once readyPageLayoutKey (declared below) exists.
   // eslint-disable-next-line ts/no-use-before-define
   const pageKey = readyPageLayoutKey.value
-  adoptLegacyWebWidgets()
   if (pageKey)
-    openPageLayout(pageKey)
-  // 等待 Extension 回写真正持久化完成，失败时不假装同步成功。
-  if (writeBack && (await writeBack) === false)
-    extensionSyncStatus.value = 'offline'
+    openPageLayout(pageKey, sharedConfig)
+  const saved = !writeBack || await writeBack
+  if (isDisposed || !authStore.isSessionCurrent(scope)) return false
+  if (!saved) extensionSyncStatus.value = 'offline'
+  return true
 }
 
-async function refreshBootstrap() {
-  if (isRefreshing) return
+// Coalesce concurrent triggers, but never swallow a login/logout or a later
+// revision received while the first request was in flight.
+async function refreshBootstrap(checkOnly = false): Promise<void> {
+  if (isDisposed || passwordChangeRequired.value) return
+  if (refreshRequested !== 'full') refreshRequested = checkOnly ? 'check' : 'full'
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        while (refreshRequested) {
+          if (isDisposed || passwordChangeRequired.value) break
+          const check = refreshRequested === 'check'
+          refreshRequested = null
+          await refreshDashboardOnce(check)
+        }
+      }
+      finally {
+        refreshInFlight = null
+      }
+    })()
+  }
+  return refreshInFlight
+}
+
+async function refreshDashboardOnce(checkOnly = false) {
   if (!authStore.token) {
-    isRefreshing = true
-    try {
-      await showSignedOutDashboard()
-    }
-    finally {
-      isRefreshing = false
-    }
+    await showSignedOutDashboard()
     return
   }
-  isRefreshing = true
+  const scope = authStore.captureSession()
+  const current = () => !isDisposed && !passwordChangeRequired.value && authStore.isSessionCurrent(scope)
   extensionSyncStatus.value = 'syncing'
   const endSyncActivity = beginSyncActivity()
+  let stage = 'session'
   try {
-    // Authentication is background work: cached content has already painted.
     await authStore.upgradeLegacyExtensionSession()
-    const expiry = Date.parse(authStore.accessExpiresAt ?? '')
-    const needsUpgrade = new Date(authStore.refreshExpiresAt ?? '').getUTCFullYear() < 9999
-    if (authStore.authMode === 'device' && authStore.token && (!Number.isFinite(expiry) || expiry - Date.now() < 60_000 || needsUpgrade))
+    if (!current()) return
+    if (authStore.authMode === 'device' && needsSessionRefresh(authStore, runtime.kind))
       await authStore.refreshSession()
-    if (!authStore.token) {
-      await showSignedOutDashboard()
+    if (!current()) return
+    publicAccountId = undefined
+    stage = 'snapshot'
+    // Only a successfully applied network response qualifies. Cold start,
+    // local edits, explicit retries and failed writes still request full data.
+    const probe = checkOnly && verifiedRevision === syncRevision.value && groups.value.length
+      && knownSyncRevision() === verifiedRevision ? verifiedRevision : undefined
+    const result = await refreshBootstrapSnapshot(scope.accountId ?? undefined, current, probe)
+    if (!current()) return
+    if (result.status === 'unchanged' && result.account) {
+      const account = result.account
+      if (JSON.stringify(authStore.userInfo) !== JSON.stringify(account)) {
+        const valid = () => current() && probe === knownSyncRevision()
+        if (!valid()) return
+        const saved = await updateBootstrapAccount(account, valid)
+        if (!valid()) return
+        authStore.setUserInfo(account)
+        userStore.updateUserInfo(account)
+        if (!saved) {
+          verifiedRevision = null
+          snapshotWarning.value = '账户资料已更新，离线缓存写入失败'
+        }
+      }
+      extensionSyncStatus.value = 'online'
       return
     }
-    const accountId = authStore.userInfo?.id
-    if (accountId) {
-      const result = await refreshBootstrapSnapshot(accountId)
-      if (result.data) {
-        await applyBootstrapData(result.data)
-        extensionSyncStatus.value = 'online'
-        void removeEmptyGroups()
+    if (result.status === 'superseded') {
+      if (extensionSyncStatus.value === 'syncing') extensionSyncStatus.value = 'idle'
+      return
+    }
+    if (result.data) {
+      stage = 'apply'
+      if (!await applyBootstrapData(result.data, scope, result.resetFrom) || !current()) {
+        if (current() && extensionSyncStatus.value === 'syncing') extensionSyncStatus.value = 'idle'
         return
       }
-    }
-    const bootstrapRes = await getBootstrap()
-    if (bootstrapRes.code === 0 && bootstrapRes.data) {
-      await applyBootstrapData(bootstrapRes.data)
-      extensionSyncStatus.value = 'online'
-      void removeEmptyGroups()
+      verifiedRevision = result.status === 'live' || result.status === 'saved' ? result.data.revision : null
+      snapshotWarning.value = result.status === 'too-large' ? '快照超过 3 MiB，离线缓存未更新'
+        : result.status === 'write-failed' ? '离线缓存写入失败' : ''
+      if (extensionSyncStatus.value === 'syncing')
+        extensionSyncStatus.value = 'online'
       return
     }
-    // 降级使用普通 API 获取
-    if (!authStore.token) {
-      await showSignedOutDashboard()
+    if (result.status === 'legacy' && await loadDirectFromApi(current)) {
+      extensionSyncStatus.value = 'online'
       return
     }
-    if (await loadDirectFromApi())
-      extensionSyncStatus.value = 'online'
-    else
-      await loadCachedSnapshot()
+    if (!current()) return
+    console.warn('[dashboard.snapshot] fallback', { status: result.status, attempts: result.attempts })
   }
-  catch {
-    await loadCachedSnapshot()
+  catch (error) {
+    if (!current()) return
+    console.warn('[dashboard.refresh] failed', { stage, reason: error instanceof Error ? error.name : 'unknown' })
   }
   finally {
-    isRefreshing = false
     endSyncActivity()
   }
+  await loadCachedSnapshot()
 }
 
-/** Hold one bounded request while visible; the server only sends a revision.
- * Missed notifications are harmless because refreshBootstrap replays changes
- * from the last durable snapshot cursor after reconnect/focus. */
+/** Hold one bounded request while visible. The server sends only the latest
+ * revision; a foreground refresh fetches the current state after reconnect. */
 async function startSyncWatch() {
-  if (syncWatchRunning || isDisposed || document.hidden || !authStore.token || !authStore.userInfo?.id)
+  if (syncWatchRunning || passwordChangeRequired.value || isDisposed || document.hidden || !authStore.token || !authStore.userInfo?.id)
     return
   syncWatchRunning = true
   try {
     while (true) {
-      if (isDisposed || document.hidden || !authStore.token || !authStore.userInfo?.id)
+      if (isDisposed || passwordChangeRequired.value || document.hidden || !authStore.token || !authStore.userInfo?.id)
         break
       const accountId: number = authStore.userInfo.id
       const controller = new AbortController()
@@ -1039,16 +1159,18 @@ async function startSyncWatch() {
   }
   finally {
     syncWatchRunning = false
-    if (!isDisposed && !document.hidden && authStore.token)
+    if (!isDisposed && !document.hidden && authStore.token && !passwordChangeRequired.value)
       void startSyncWatch()
   }
 }
 
-async function loadCachedSnapshot() {
+async function loadCachedSnapshot(fromPeer = false) {
+  if (!authStore.token || isDisposed) return
   const accountId = authStore.userInfo?.id
   const cached = accountId ? readBootstrapSnapshot(accountId) : null
   if (cached?.data) {
-    await applyBootstrapData(cached.data)
+    if (!await applyBootstrapData(cached.data)) return
+    if (fromPeer) verifiedRevision = cached.cursorRevision
     if (extensionSyncStatus.value !== 'offline')
       extensionSyncStatus.value = navigator.onLine ? 'cached' : 'offline'
   }
@@ -1064,28 +1186,34 @@ function listPayload<T>(data: T[] | Common.ListResponse<T[]> | undefined): T[] |
   return Array.isArray(data?.list) ? data.list : null
 }
 
-async function loadDirectFromApi() {
-  const groupRes = await getGroupList<Panel.ItemIconGroup[] | Common.ListResponse<Panel.ItemIconGroup[]>>()
+async function loadDirectFromApi(current: () => boolean = () => true) {
+  type Group = Panel.ItemIconGroup & { items?: Panel.ItemInfo[] }
+  const groupRes = await getGroupList<Group[] | Common.ListResponse<Group[]>>(true)
   const groupList = groupRes.code === 0 ? listPayload(groupRes.data) : null
-  if (!groupList)
+  if (!groupList || !current())
     return false
 
   const results = await Promise.all(groupList.map(async (g) => {
-    const itemsRes = await getListByGroupId<Panel.ItemInfo[] | Common.ListResponse<Panel.ItemInfo[]>>(g.id)
-    const items = itemsRes.code === 0 ? listPayload(itemsRes.data) : null
-    if (!items)
-      return null
+    // Servers predating includeItems ignore the query and omit this field.
+    let items = g.items
+    if (!Array.isArray(items)) {
+      const itemsRes = await getListByGroupId<Panel.ItemInfo[] | Common.ListResponse<Panel.ItemInfo[]>>(g.id)
+      const list = itemsRes.code === 0 ? listPayload(itemsRes.data) : null
+      if (!list)
+        return null
+      items = list
+    }
     return {
-        id: g.id ?? 0,
-        title: g.title ?? '',
-        icon: g.icon,
-        // Missing sort stays missing so ordering puts it last, as in bootstrap.
-        sort: g.sort,
-        hoverStatus: false,
-        items,
-      } satisfies DashboardGroup
+      id: g.id ?? 0,
+      title: g.title ?? '',
+      icon: g.icon,
+      // Missing sort stays missing so ordering puts it last, as in bootstrap.
+      sort: g.sort,
+      hoverStatus: false,
+      items,
+    } satisfies DashboardGroup
   }))
-  if (results.some(group => group === null))
+  if (!current() || results.some(group => group === null))
     return false
   groups.value = sortDashboardGroups(results as DashboardGroup[])
   groupsReady.value = true
@@ -1100,6 +1228,20 @@ const groupSlideDirection = ref<'next' | 'previous'>('next')
 const groupPageKey = ref(0)
 const sideRailRevealed = ref(!sidebarAutoHide.value)
 const settingsModalVisible = ref(false)
+const settingsPage = ref<'style' | 'backup' | 'server'>()
+const quickFindVisible = ref(false)
+// Mount each asynchronous dialog only on first use, then keep its instance
+// alive for leave transitions and unsaved form state.
+function mountOnFirstOpen(show: Ref<boolean>) {
+  return computed<boolean>(opened => opened === true || show.value)
+}
+const mountUserHub = mountOnFirstOpen(settingsModalVisible)
+const mountQuickFind = mountOnFirstOpen(quickFindVisible)
+const mountIconGallery = mountOnFirstOpen(showIconGallery)
+const mountWidgetSettings = mountOnFirstOpen(extensionWidgetSettingsVisible)
+const mountWallpaperLibrary = mountOnFirstOpen(showWallpaperModal)
+const mountConflictResolver = mountOnFirstOpen(conflictModalVisible)
+const mountQueueManager = mountOnFirstOpen(queueManagerVisible)
 const editCardModalVisible = ref(false)
 const editCardData = ref<Panel.ItemInfo | null>(null)
 const editCardGroupId = ref<number | undefined>(undefined)
@@ -1107,12 +1249,16 @@ let wheelLocked = false
 let wheelLockTimer: number | null = null
 let suppressNextCardClick = false
 let suppressCardClickTimer: number | null = null
-let bookmarkSortSnapshot: Panel.ItemInfo[] | null = null
-let dashboardOrderSnapshot: string[] | null = null
+let bookmarkDrag: {
+  page: string
+  scope: ReturnType<typeof authStore.captureSession>
+  items: Panel.ItemInfo[]
+  order: string[]
+} | null = null
 let sideHideTimer: number | null = null
 
 const sideRailElement = ref<HTMLElement | null>(null)
-const sideRailSuppressed = computed(() => settingsModalVisible.value || extensionLoginVisible.value
+const sideRailSuppressed = computed(() => settingsModalVisible.value || extensionLoginVisible.value || quickFindVisible.value
   || showWallpaperModal.value || showWidgetManager.value
   || showIconGallery.value || showGroupManager.value || extensionWidgetSettingsVisible.value || editCardModalVisible.value
   || conflictModalVisible.value || queueManagerVisible.value)
@@ -1200,11 +1346,15 @@ const activeGroupItems = computed<Panel.ItemInfo[]>({
     groups.value = [...groups.value]
   },
 })
+// A signed-out extension may still have a cached account ID. A public web
+// page, in contrast, uses the public owner's layout in read-only mode.
+const layoutOwner = computed(() => isWebRuntime || signedIn.value ? String(authStore.userInfo?.id ?? 'guest') : 'guest')
+provide(WIDGET_STORAGE_OWNER, layoutOwner)
 const activePageLayoutKey = computed(() => {
   const groupId = activeGroupRecord.value?.id
   if (!Number.isSafeInteger(Number(groupId)) || Number(groupId) < 0)
     return null
-  return `${authStore.userInfo?.id ?? 'guest'}:${groupId}`
+  return `${layoutOwner.value}:${groupId}`
 })
 const readyPageLayoutKey = computed(() => groupsReady.value ? activePageLayoutKey.value : null)
 
@@ -1222,9 +1372,12 @@ function widgetCanvasKey(group: WidgetDisplayGroup) {
 
 function orderedCanvasItems(items: ExtensionCanvasItem[], savedOrder: readonly string[]) {
   const byKey = new Map(items.map(item => [item.key, item]))
-  const ordered = savedOrder.flatMap(key => byKey.get(key) ?? [])
-  const seen = new Set(ordered.map(item => item.key))
-  return [...ordered, ...items.filter(item => !seen.has(item.key))]
+  const ordered: ExtensionCanvasItem[] = []
+  for (const key of savedOrder) {
+    const item = byKey.get(key)
+    if (item && byKey.delete(key)) ordered.push(item)
+  }
+  return ordered.concat([...byKey.values()])
 }
 
 const activeCanvasItems = computed<ExtensionCanvasItem[]>({
@@ -1240,12 +1393,14 @@ const activeCanvasItems = computed<ExtensionCanvasItem[]>({
   },
   set: (items) => {
     const pageKey = readyPageLayoutKey.value
-    if (!pageKey)
+    if (!pageKey || (bookmarkDrag && (bookmarkDrag.page !== pageKey || !authStore.isSessionCurrent(bookmarkDrag.scope))))
       return
     const visibleKeys = items.map(item => item.key)
-    const allWidgetKeys = buildWidgetDisplayGroups(extensionWidgetInstances.value, true).map(widgetCanvasKey)
+    const visible = new Set(visibleKeys)
+    if (visible.size !== visibleKeys.length) return
+    const allWidgetKeys = new Set(buildWidgetDisplayGroups(extensionWidgetInstances.value, true).map(widgetCanvasKey))
     const preservedKeys = (widgetPreferences.value.pageLayouts[pageKey]?.itemOrder ?? [])
-      .filter(key => !visibleKeys.includes(key) && allWidgetKeys.includes(key))
+      .filter(key => !visible.has(key) && allWidgetKeys.has(key))
     widgetPreferences.value.pageLayouts = {
       ...widgetPreferences.value.pageLayouts,
       [pageKey]: {
@@ -1258,11 +1413,14 @@ const activeCanvasItems = computed<ExtensionCanvasItem[]>({
     if (orderedBookmarks.length === activeGroupItems.value.length)
       activeGroupItems.value = orderedBookmarks
     const orderedWidgetKeys = items.flatMap(item => item.kind === 'widget' ? [item.group.key] : [])
-    if (orderedWidgetKeys.length)
-      applyWidgetDisplayOrder(extensionWidgetInstances.value, orderedWidgetKeys)
-    extensionWidgetInstances.value = [...extensionWidgetInstances.value]
-    syncLoadedWidgetPageLayout(pageKey, true)
-    isWidgetLayoutDirty.value = true
+    // Mutate a shallow copy to avoid staging every intermediate splice.
+    const reordered = [...extensionWidgetInstances.value]
+    if (orderedWidgetKeys.length && applyWidgetDisplayOrder(reordered, orderedWidgetKeys))
+      extensionWidgetInstances.value = reordered
+    else {
+      syncLoadedWidgetPageLayout(pageKey, true)
+      scheduleSaveExtensionWidgets()
+    }
   },
 })
 // Offer tidy only when it would change something.
@@ -1275,13 +1433,7 @@ const canTidyCanvas = computed(() => {
 // rows and bookmarks flow into whatever columns are left beside them.
 function tidyCanvasOrder(items: ExtensionCanvasItem[]) {
   const widgets = items.filter(item => item.kind === 'widget')
-    .map((item, index) => ({ item, index }))
-    .sort((a, b) => {
-      const sizeA = a.item.kind === 'widget' ? a.item.group.size : { rows: 0, columns: 0 }
-      const sizeB = b.item.kind === 'widget' ? b.item.group.size : { rows: 0, columns: 0 }
-      return sizeB.rows - sizeA.rows || sizeB.columns - sizeA.columns || a.index - b.index
-    })
-    .map(entry => entry.item)
+    .sort((a, b) => b.group.size.rows - a.group.size.rows || b.group.size.columns - a.group.size.columns)
   return [...widgets, ...items.filter(item => item.kind !== 'widget')]
 }
 
@@ -1326,7 +1478,7 @@ const bookmarkLayoutChoices: readonly ExtensionBookmarkLayout[] = [
 function bookmarkLayoutKey(card: Panel.ItemInfo) {
   if (!Number.isSafeInteger(card.id) || Number(card.id) <= 0)
     return null
-  return `${authStore.userInfo?.id ?? 'guest'}:${card.id}`
+  return `${layoutOwner.value}:${card.id}`
 }
 
 function bookmarkLayout(card: Panel.ItemInfo): ExtensionBookmarkLayout {
@@ -1347,6 +1499,7 @@ function setBookmarkLayout(card: Panel.ItemInfo, layout: ExtensionBookmarkLayout
   const key = bookmarkLayoutKey(card)
   if (!key)
     return
+  dirtyBookmarkKeys.add(key)
   widgetPreferences.value.bookmarkLayouts = {
     ...widgetPreferences.value.bookmarkLayouts,
     [key]: { ...layout },
@@ -1368,40 +1521,46 @@ watch(groupTabs, (tabs) => {
 watch(readyPageLayoutKey, (pageKey) => {
   if (!pageKey)
     return
-  if (loadedWidgetPageKey && loadedWidgetPageKey !== pageKey)
+  if (loadedWidgetPageKey && loadedWidgetPageKey !== pageKey && loadedWidgetPageKey.startsWith(`${layoutOwner.value}:`))
     syncLoadedWidgetPageLayout(loadedWidgetPageKey)
 
   openPageLayout(pageKey)
 }, { immediate: true })
 
-/** Load a page, first moving any legacy global widget layout onto it. */
-function openPageLayout(pageKey: string) {
+/** Only the extension guest owns the unscoped legacy local strip. Signed-in
+ * accounts may adopt their own server strip once, never another viewer's. */
+function openPageLayout(pageKey: string, accountConfig?: Panel.panelConfig) {
   let pageLayout = widgetPreferences.value.pageLayouts[pageKey]
-  const legacyLayout = widgetPreferences.value.contentLayout
-  const shouldMigrateLegacy = !pageLayout && legacyLayout.widgets.length > 0
-  if (shouldMigrateLegacy) {
-    pageLayout = { contentLayout: legacyLayout, itemOrder: [] }
+  const guest = !isWebRuntime && pageKey.startsWith('guest:')
+  const legacy = pageLayout ? null : guest
+    ? widgetPreferences.value.contentLayout
+    : adoptLegacyWebWidgets(pageKey, accountConfig)
+  if (legacy?.widgets?.length) {
+    pageLayout = { contentLayout: JSON.parse(JSON.stringify(legacy)), itemOrder: [] }
     widgetPreferences.value.pageLayouts = {
       ...widgetPreferences.value.pageLayouts,
       [pageKey]: pageLayout,
     }
-    widgetPreferences.value.contentLayout = { schemaVersion: 1, widgets: [] }
-    dirtyPageLayoutKeys.add(pageKey)
+    if (guest) {
+      widgetPreferences.value.contentLayout = { schemaVersion: 1, widgets: [] }
+      dirtyPreferenceKeys.add('contentLayout')
+    }
+    if (canArrangeDashboard.value) dirtyPageLayoutKeys.add(pageKey)
   }
 
   loadExtensionWidgetLayout(pageLayout?.contentLayout ?? emptyPageLayout().contentLayout, pageKey)
-  if (shouldMigrateLegacy)
+  if (legacy?.widgets?.length && canArrangeDashboard.value)
     scheduleSaveExtensionWidgets(0)
 }
 
-/** The old web panel kept one widget strip above all groups. Carry it onto the
- * first page once, when this account has no dashboard pages yet. */
-function adoptLegacyWebWidgets() {
-  const legacy = panelState.panelConfig.widgets
-  const preferences = widgetPreferences.value
-  if (!isWebRuntime || !legacy?.widgets?.length || Object.keys(preferences.pageLayouts).length || preferences.contentLayout.widgets.length)
-    return
-  preferences.contentLayout = JSON.parse(JSON.stringify(legacy))
+function adoptLegacyWebWidgets(pageKey: string, accountConfig?: Panel.panelConfig) {
+  const account = authStore.userInfo?.id
+  if (!account || !pageKey.startsWith(`${account}:`)) return
+  // For public web views this is the public bootstrap, loaded in memory only.
+  const source = accountConfig ?? (isWebRuntime && !signedIn.value ? panelState.panelConfig : undefined)
+  if (!source || Object.keys(widgetPreferences.value.pageLayouts).some(key => key.startsWith(`${account}:`))) return
+  const shared = source.sharedPreferences?.widgets?.contentLayout
+  return shared?.widgets?.length ? shared : source.widgets
 }
 
 watch(packageRevision, () => {
@@ -1440,41 +1599,49 @@ function groupHasContent(groupId: number) {
   const group = groups.value.find(item => item.id === groupId)
   if (!group || group.items?.length)
     return true
-  const pageKey = `${authStore.userInfo?.id ?? 'guest'}:${groupId}`
+  const pageKey = `${layoutOwner.value}:${groupId}`
   if (pageKey === loadedWidgetPageKey)
     return extensionWidgetInstances.value.length > 0 || extensionQuarantinedWidgets.value.length > 0
   const widgets = widgetPreferences.value.pageLayouts[pageKey]?.contentLayout?.widgets
   return Array.isArray(widgets) && widgets.length > 0
 }
 
-async function removeEmptyGroups(candidateIds?: number[]) {
+// Only the page the user just emptied is a cleanup candidate. Refreshing a
+// dashboard must never delete pages created by a different tab.
+async function removeEmptyGroup(groupId: number) {
   const accountId = authStore.userInfo?.id
-  if (removingEmptyGroups || !groupsReady.value || !accountId || !authStore.token || authStore.visitMode !== VisitMode.VISIT_MODE_LOGIN)
+  const origin = runtime.getServerOrigin()
+  if (removingEmptyGroups || !accountId || !groupsReady.value || !authStore.token || authStore.visitMode !== VisitMode.VISIT_MODE_LOGIN)
     return
-  // Queued offline edits may still add icons to a group that looks empty here.
-  if (getPendingMutationCount(accountId) > 0)
+  const homeId = groups.value.find(isDesktopGroup)?.id
+  if (homeId === undefined || groupId === homeId || keptEmptyGroupIds.has(groupId) || groupHasContent(groupId))
     return
-  const desktopGroups = groups.value.filter(isDesktopGroup)
-  const homeId = desktopGroups[0]?.id as number | undefined
-  const ids = desktopGroups
-    .map(group => group.id as number)
-    .filter(id => id !== homeId && !keptEmptyGroupIds.has(id) && (!candidateIds || candidateIds.includes(id)) && !groupHasContent(id))
-  if (!ids.length || homeId === undefined)
-    return
+  const stillCurrent = () => !isDisposed && authStore.token && authStore.userInfo?.id === accountId && runtime.getServerOrigin() === origin
   removingEmptyGroups = true
   try {
-    const response = await deleteGroups(ids, false)
-    if (response.code !== 0)
+    // The server checks the persisted widget layout, including other tabs.
+    if (settingsSyncState.value === 'pending' || settingsSyncState.value === 'syncing')
+      await flushLatestSettings()
+    if (!stillCurrent() || getPendingMutationCount(accountId) > 0 || groupHasContent(groupId)
+      || ['pending', 'syncing', 'error'].includes(settingsSyncState.value))
       return
-    if (activeTabId.value !== null && ids.includes(activeTabId.value)) {
+    const response = await deleteIfEmpty(groupId)
+    if (!stillCurrent())
+      return
+    if (response.code !== 0 || response.data !== true) {
+      if (response.code === 1502 || response.code === 0)
+        void refreshBootstrap()
+      return
+    }
+    if (activeTabId.value === groupId) {
       groupSlideDirection.value = 'previous'
       groupPageKey.value++
       activeTabId.value = homeId
     }
-    groups.value = groups.value.filter(group => !ids.includes(group.id as number))
+    groups.value = groups.value.filter(group => group.id !== groupId)
   }
   catch (error) {
-    console.warn('Failed to remove empty groups.', error)
+    console.warn('Skipped empty group cleanup.', error)
   }
   finally {
     removingEmptyGroups = false
@@ -1601,8 +1768,13 @@ function goToIconLogin() {
 
 function handleBookmarkDragStart() {
   endLongPressHint()
-  bookmarkSortSnapshot = activeGroupItems.value.map(item => ({ ...item }))
-  dashboardOrderSnapshot = activeCanvasItems.value.map(item => item.key)
+  const page = readyPageLayoutKey.value
+  bookmarkDrag = page ? {
+    page,
+    scope: authStore.captureSession(),
+    items: activeGroupItems.value.map(item => ({ ...item })),
+    order: [...(widgetPreferences.value.pageLayouts[page]?.itemOrder ?? [])],
+  } : null
   suppressCardClickAfterDrag()
 }
 
@@ -1618,30 +1790,28 @@ function suppressCardClickAfterDrag() {
 async function handleBookmarkDragEnd() {
   suppressCardClickAfterDrag()
   const group = activeGroupRecord.value
-  const snapshot = bookmarkSortSnapshot
-  const orderSnapshot = dashboardOrderSnapshot
-  bookmarkSortSnapshot = null
-  dashboardOrderSnapshot = null
-  if (!group || !snapshot)
-    return
-
+  const drag = bookmarkDrag
+  bookmarkDrag = null
+  if (!group || !drag) return
+  const { page, items: snapshot, order } = drag
+  const generation = widgetSaveGeneration
+  const current = () => !isDisposed && page === readyPageLayoutKey.value && generation === widgetSaveGeneration
+    && group === activeGroupRecord.value && authStore.isSessionCurrent(drag.scope)
+  if (!current()) return
   const restoreDashboardOrder = () => {
+    if (!current()) return
     group.items = snapshot
-    if (orderSnapshot && readyPageLayoutKey.value) {
-      const pageKey = readyPageLayoutKey.value
-      const page = widgetPreferences.value.pageLayouts[pageKey] ?? emptyPageLayout()
-      widgetPreferences.value.pageLayouts = {
-        ...widgetPreferences.value.pageLayouts,
-        [pageKey]: { ...page, itemOrder: orderSnapshot },
-      }
-    }
-    groups.value = [...groups.value]
+    const layout = widgetPreferences.value.pageLayouts[page]
+    if (layout) layout.itemOrder = order
+    dirtyPageLayoutKeys.add(page)
+    scheduleSaveExtensionWidgets(0)
   }
 
   if (!await persistExtensionWidgets()) {
     restoreDashboardOrder()
     return
   }
+  if (!current()) return
 
   // Guest bookmarks are presets. Their visual order is local-only, just like
   // guest widgets, so there is no account mutation to send to the server.
@@ -1659,9 +1829,9 @@ async function handleBookmarkDragEnd() {
   }
   try {
     const response = await saveItemSort(request)
+    if (!current()) return
     if (response.code !== 0) {
       restoreDashboardOrder()
-      void persistExtensionWidgets()
       ms.error(`${t('common.saveFail')}: ${response.msg}`)
     }
     else if (response.queued) {
@@ -1669,8 +1839,8 @@ async function handleBookmarkDragEnd() {
     }
   }
   catch (error) {
+    if (!current()) return
     restoreDashboardOrder()
-    void persistExtensionWidgets()
     ms.error(`${t('common.saveFail')}: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
@@ -1738,6 +1908,21 @@ function handleWidgetContextMenu(event: MouseEvent, instance: WidgetInstance) {
     clampContextMenu(widgetContextMenuRef.value)
     widgetContextMenuRef.value?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
   })
+}
+
+function handleCanvasKeydown(event: KeyboardEvent, item: ExtensionCanvasItem) {
+  if (event.defaultPrevented || event.isComposing || event.target !== event.currentTarget)
+    return
+  if (item.kind === 'widget') {
+    openWidgetContextMenuFromKeyboard(event, item.group.members[0])
+    return
+  }
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    if (!event.repeat) void handleCardClick(item.card)
+    return
+  }
+  openCardContextMenuFromKeyboard(event, item.card)
 }
 
 function openCardContextMenuFromKeyboard(event: KeyboardEvent, card: Panel.ItemInfo) {
@@ -1899,7 +2084,7 @@ async function handleRightMenuSelect(key: string) {
         else {
           ms.success(t('common.deleteSuccess'))
           if (card.itemIconGroupId)
-            void removeEmptyGroups([card.itemIconGroupId])
+            void removeEmptyGroup(card.itemIconGroupId)
         }
       },
     })
@@ -1939,7 +2124,53 @@ async function moveBookmarkToGroup(card: Panel.ItemInfo, groupId: number) {
 
 // 7. 内置系统与扩展设置模态框（In-Extension Settings Modal，无需跳出）
 function openSettings() {
+  settingsPage.value = undefined
   settingsModalVisible.value = true
+}
+
+function openQuickFind() {
+  if (sideRailSuppressed.value || passwordChangeRequired.value || rightMenuShow.value || widgetRightMenuShow.value)
+    return
+  quickFindVisible.value = true
+}
+
+function handleQuickFindKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey)
+    return
+  if (event.ctrlKey || event.metaKey ? event.key.toLowerCase() !== 'k' : event.key !== '/')
+    return
+  const target = event.target
+  if (target instanceof HTMLElement && (target.isContentEditable || target.closest('textarea, input, select, [role="textbox"], [role="menu"], [role="dialog"]')))
+    return
+  if (document.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"]'))
+    return
+  openQuickFind()
+  if (quickFindVisible.value)
+    event.preventDefault()
+}
+
+function selectQuickTarget(target: QuickTarget, widgetQuery: string) {
+  if (target.kind === 'bookmark') {
+    void handleCardClick(target.card)
+    return
+  }
+  if (target.kind === 'group') {
+    selectGroup(target.id)
+    return
+  }
+  switch (target.action) {
+    case 'settings': openSettings(); break
+    case 'widgets': openAddCenter('widgets', widgetQuery); break
+    case 'add': openAddCenter(); break
+    case 'groups': openGroupManager(); break
+    case 'queue': queueManagerVisible.value = true; break
+    case 'style':
+    case 'server':
+    case 'backup':
+      settingsPage.value = target.action
+      settingsModalVisible.value = true
+      break
+  }
 }
 
 function handleAvatarClick() {
@@ -1990,6 +2221,41 @@ function handleBrowserOffline() {
   extensionSyncStatus.value = 'offline'
 }
 
+// Clear private UI immediately. A pending network request must not keep it
+// visible, and pending changes belong to the page that staged them.
+watch(() => authStore.token, (token, previous) => {
+  if (token || !previous) return
+  syncWatchController?.abort()
+  verifiedRevision = null
+  syncRevision.value = '0'
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = null
+  widgetSaveGeneration++
+  dirtyPageLayoutKeys.clear()
+  dirtyBookmarkKeys.clear()
+  dirtyPreferenceKeys.clear()
+  isWidgetLayoutDirty.value = false
+  loadedWidgetPageKey = null
+  bookmarkDrag = null
+  isLoadingWidgetPage = true
+  extensionWidgetInstances.value = []
+  extensionQuarantinedWidgets.value = []
+  isLoadingWidgetPage = false
+  extensionWidgetSettingsInstance.value = null
+  keptEmptyGroupIds.clear()
+  groupIdsBeforeManager = null
+  for (const modal of [extensionWidgetEditMode, extensionWidgetSettingsVisible, editCardModalVisible,
+    conflictModalVisible, queueManagerVisible, quickFindVisible, showGroupManager, rightMenuShow, widgetRightMenuShow])
+    modal.value = false
+  groups.value = []
+  groupsReady.value = false
+  if (!isWebRuntime) {
+    showPresetGroups()
+    groupsReady.value = true
+  }
+  void nextTick(refreshBootstrap)
+}, { flush: 'sync' })
+
 async function handleBrowserOnline() {
   await processPendingWidgetCleanups()
   await triggerOfflineReplay()
@@ -2001,7 +2267,7 @@ async function applyExternalStorageChanges() {
   const keys = [...externalStorageKeys]
   externalStorageKeys.clear()
 
-  if (keys.includes(EXTENSION_APPEARANCE_KEY)) {
+  if (keys.includes(EXTENSION_APPEARANCE_KEY) && !isWebRuntime) {
     const appearance = readExtensionAppearance()
     if (appearance) {
       // 等待回写 promise，失败时同步状态不假装成功。
@@ -2010,12 +2276,12 @@ async function applyExternalStorageChanges() {
         extensionSyncStatus.value = 'offline'
     }
   }
-  if (keys.includes(EXTENSION_WIDGETS_KEY)) {
+  if (keys.includes(EXTENSION_WIDGETS_KEY) && canArrangeDashboard.value) {
     // Do not silently replace an unsaved pointer/drag change with another
     // tab's storage notification. Page-scoped writes merge in storage first.
     if (isWidgetLayoutDirty.value && !await persistExtensionWidgets())
       return
-    widgetPreferences.value = readExtensionWidgets()
+    widgetPreferences.value = readLocalWidgetPreferences()
     const pageKey = readyPageLayoutKey.value
     if (pageKey)
       loadExtensionWidgetLayout(widgetPreferences.value.pageLayouts[pageKey]?.contentLayout ?? emptyPageLayout().contentLayout, pageKey)
@@ -2028,8 +2294,8 @@ async function applyExternalStorageChanges() {
       networkMode: localPanelState.networkMode,
     })
   }
-  if (keys.some(key => key.startsWith(BOOTSTRAP_SNAPSHOT_KEY_PREFIX)))
-    await loadCachedSnapshot()
+  if (authStore.token && keys.includes(`${BOOTSTRAP_SNAPSHOT_KEY_PREFIX}${authStore.userInfo?.id}`))
+    await loadCachedSnapshot(true)
   refreshPendingMutationsCount()
 }
 
@@ -2041,15 +2307,20 @@ function handleExternalStorageChange(change: StorageChangeEvent) {
     return
   }
 
+  if (change.key === historyKey.value) {
+    refreshSearchHistory()
+    return
+  }
   if (change.key === 'AUTH_TOKEN') {
     const currentToken = authStore.token
     const currentAccountId = authStore.userInfo?.id
-    const newStorage = getAuthStorage() as Partial<AuthState> | null
+    const newStorage = getAuthStorage()
     const newToken = newStorage?.token ?? null
     const newAccountId = newStorage?.userInfo?.id
 
     // Only reload when login status actually changes (login, logout, or account switch).
     const isLoginStatusChanged = Boolean(currentToken) !== Boolean(newToken)
+      || (newStorage?.loginId ?? null) !== authStore.loginId
       || (Boolean(currentAccountId && newAccountId) && currentAccountId !== newAccountId)
 
     if (isLoginStatusChanged) {
@@ -2057,15 +2328,9 @@ function handleExternalStorageChange(change: StorageChangeEvent) {
       return
     }
 
-    // Same account: sync in-memory session (e.g. token refreshed by another tab) without destroying running tab
-    if (newStorage && newToken && (newToken !== currentToken || newStorage.refreshToken !== authStore.refreshToken)) {
-      authStore.$patch({
-        token: newToken,
-        refreshToken: newStorage.refreshToken ?? authStore.refreshToken,
-        accessExpiresAt: newStorage.accessExpiresAt ?? authStore.accessExpiresAt,
-        refreshExpiresAt: newStorage.refreshExpiresAt ?? authStore.refreshExpiresAt,
-      })
-    }
+    // An older tab may still think a newly upgraded account uses legacy auth.
+    if (newStorage && newToken && (newToken !== currentToken || newStorage.refreshToken !== authStore.refreshToken || newStorage.authMode !== authStore.authMode))
+      authStore.applyStoredSession(newStorage)
     return
   }
 
@@ -2096,11 +2361,12 @@ onMounted(async () => {
   syncClockTimer()
 
   removeSyncConflictListener = onSyncConflict(() => {
-    void triggerOfflineReplay().then(refreshBootstrap, refreshBootstrap)
+    void triggerOfflineReplay().then(() => refreshBootstrap(), () => refreshBootstrap())
   })
   removeStorageListener = runtime.storage.subscribe?.(handleExternalStorageChange) ?? null
   removeOfflineQueueListener = onOfflineQueueChanged(refreshPendingMutationsCount)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  document.addEventListener('keydown', handleQuickFindKey)
   window.addEventListener('online', handleBrowserOnline)
   window.addEventListener('offline', handleBrowserOffline)
   window.addEventListener('pagehide', flushPendingLayoutIfDirty)
@@ -2111,7 +2377,7 @@ onMounted(async () => {
   // Give the restored dashboard a paint opportunity before cloud work.
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
   await refreshBootstrap()
-  if (isDisposed) return
+  if (isDisposed || passwordChangeRequired.value) return
   await triggerOfflineReplay()
   void startSyncWatch()
 })
@@ -2129,6 +2395,7 @@ onUnmounted(() => {
   removeStorageListener?.()
   removeOfflineQueueListener?.()
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  document.removeEventListener('keydown', handleQuickFindKey)
   window.removeEventListener('online', handleBrowserOnline)
   window.removeEventListener('offline', handleBrowserOffline)
   window.removeEventListener('pagehide', flushPendingLayoutIfDirty)
@@ -2232,18 +2499,31 @@ onUnmounted(() => {
           <img class="workspace-brand-mark" :src="brandLogo" alt="" aria-hidden="true"><span>Panel <b>Next</b></span>
         </button>
         <div
-          v-if="['offline', 'error'].includes(extensionSyncStatus) || pendingMutationsCount > 0"
+          v-if="['offline', 'error'].includes(extensionSyncStatus) || snapshotWarning || pendingMutationsCount > 0"
           class="sync-status-banner"
           :class="`is-${extensionSyncPresentation.tone}`"
           role="status"
         >
           <SvgIcon icon="material-symbols:sync" />
-          <span>{{ extensionSyncPresentation.label }}</span>
+          <span>{{ extensionSyncStatus === 'online' && snapshotWarning ? snapshotWarning : extensionSyncPresentation.label }}</span>
           <small v-if="pendingMutationsCount">{{ pendingMutationsCount }} 项修改等待同步</small>
-          <button v-if="authStore.token" type="button" @click="queueManagerVisible = true">
+          <button v-if="authStore.token && (!snapshotWarning || pendingMutationsCount)" type="button" @click="queueManagerVisible = true">
             查看
           </button>
         </div>
+        <button
+          type="button"
+          class="quick-trigger"
+          :aria-label="t('quickFind.title')"
+          :title="`${t('quickFind.title') }  /`"
+          aria-keyshortcuts="/ Control+k Meta+k"
+          aria-haspopup="dialog"
+          @click="openQuickFind"
+        >
+          <ThemeIcon name="search" />
+          <span>{{ t('quickFind.title') }}</span>
+          <kbd>/</kbd>
+        </button>
       </header>
 
       <!-- 极简大数字时钟与日期 -->
@@ -2288,7 +2568,7 @@ onUnmounted(() => {
             autocomplete="off"
             :maxlength="200"
             aria-controls="extension-search-history"
-            :aria-expanded="widgetPreferences.searchHistoryEnabled && isSearchFocused && !searchHistoryDismissed && widgetPreferences.searchHistory.length > 0"
+            :aria-expanded="widgetPreferences.searchHistoryEnabled && isSearchFocused && !searchHistoryDismissed && localSearchHistory.length > 0"
             placeholder="搜索网页或输入网址"
             aria-label="搜索网页或输入网址"
             class="extension-search-input flex-1 bg-transparent border-none outline-none px-3 text-sm md:text-base"
@@ -2327,11 +2607,11 @@ onUnmounted(() => {
         <SearchHistoryPanel
           id="extension-search-history"
           ref="searchHistoryPanelRef"
-          :entries="widgetPreferences.searchHistory"
+          :entries="localSearchHistory"
           :query="searchQuery"
           :visible="widgetPreferences.searchHistoryEnabled && isSearchFocused && !searchHistoryDismissed"
           @select="selectSearchHistory"
-          @remove="widgetPreferences.searchHistory = widgetPreferences.searchHistory.filter(item => item !== $event)"
+          @remove="removeSearchHistory"
           @clear="clearSearchHistory"
           @close="dismissSearchHistory"
         />
@@ -2367,6 +2647,7 @@ onUnmounted(() => {
             <div ref="extensionWidgetGridRef" class="extension-dashboard-grid" :class="{ 'is-editing': extensionWidgetEditMode }">
               <VueDraggable
                 v-if="activeCanvasItems.length"
+                :key="`${widgetVisitor}:${layoutOwner}`"
                 v-model="activeCanvasItems"
                 item-key="key"
                 class="extension-dashboard-track"
@@ -2399,9 +2680,7 @@ onUnmounted(() => {
                   @pointercancel="endLongPressHint"
                   @pointerleave="endLongPressHint"
                   @contextmenu="item.kind === 'bookmark' ? handleCardContextMenu($event, item.card) : handleWidgetContextMenu($event, item.group.members[0])"
-                  @keydown.enter.prevent="item.kind === 'bookmark' && handleCardClick(item.card)"
-                  @keydown.space.prevent="item.kind === 'bookmark' && handleCardClick(item.card)"
-                  @keydown="item.kind === 'bookmark' ? openCardContextMenuFromKeyboard($event, item.card) : openWidgetContextMenuFromKeyboard($event, item.group.members[0])"
+                  @keydown.self="handleCanvasKeydown($event, item)"
                 >
                   <template v-if="item.kind === 'bookmark'">
                     <button v-if="authStore.visitMode === VisitMode.VISIT_MODE_LOGIN" type="button" class="speed-card-edit" data-no-drag :title="t('common.edit')" :aria-label="t('common.edit')" @click.stop="openCardEditor(item.card)">
@@ -2426,13 +2705,13 @@ onUnmounted(() => {
                       <span class="extension-widget-size">{{ item.group.size.columns }}×{{ item.group.size.rows }}</span>
                       <span class="extension-widget-actions">
                         <button v-if="hasExtensionWidgetSettings(item.group.members[0])" type="button" class="is-labelled" :title="t('widgetLayout.configure')" :aria-label="t('widgetLayout.configure')" @click="openExtensionWidgetSettings(item.group.members[0])">{{ t('extensionCanvas.configureShort') }}</button>
-                        <NDropdown v-if="!item.group.stackId && extensionWidgetStackTargetOptions(item.group.members[0]).length" trigger="click" :options="extensionWidgetStackTargetOptions(item.group.members[0])" @select="stackExtensionWidgetWith(item.group.members[0], $event)">
+                        <NDropdown v-if="stackMenus.has(item.group.key)" trigger="click" :options="stackMenus.get(item.group.key)" @select="stackExtensionWidgetWith(item.group.members[0], $event)">
                           <button type="button" class="is-labelled" :title="t('widgetLayout.stack.add')" :aria-label="t('widgetLayout.stack.add')">{{ t('extensionCanvas.stackShort') }}</button>
                         </NDropdown>
                         <button type="button" :title="t('extensionCanvas.widgetActions')" :aria-label="t('extensionCanvas.widgetActions')" @click.stop="handleWidgetContextMenu($event, item.group.members[0])"><SvgIcon icon="mingcute:more-1-fill" /></button>
                       </span>
                     </div>
-                    <WidgetStackHost :instances="item.group.members" />
+                    <WidgetStackHost :instances="item.group.members" :edit-mode="extensionWidgetEditMode" />
                     <span class="dashboard-widget-caption">{{ widgetDefinitionTitle(widgetRegistry.get(item.group.members[0].type) ?? { type: item.group.members[0].type }) }}</span>
                     <template v-if="extensionWidgetEditMode && !item.group.stackId && !item.group.members[0].hidden">
                       <button type="button" class="widget-resize-handle is-right" data-no-drag :aria-label="t('widgetLayout.widen')" @pointerdown="startExtensionWidgetResize($event, item.group.members[0], 'columns', extensionWidgetGridRef)" />
@@ -2584,23 +2863,35 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <QuickFind
+      v-if="mountQuickFind"
+      v-model:show="quickFindVisible"
+      :groups="groups"
+      :can-arrange="canArrangeDashboard"
+      :signed-in="authStore.visitMode === VisitMode.VISIT_MODE_LOGIN && !!authStore.token"
+      :extension="!isWebRuntime"
+      @select="selectQuickTarget"
+    />
+
     <!-- 现代化专属个人中心与系统控制台 -->
     <UserHubModal
+      v-if="mountUserHub"
       v-model:show="settingsModalVisible"
       v-model:clock-enabled="extensionClockEnabled"
       v-model:clock-seconds="extensionClockSeconds"
       v-model:clock-date="extensionClockDate"
       v-model:clock-hour-cycle="extensionClockHourCycle"
       v-model:search-enabled="extensionSearchEnabled"
-      v-model:search-engine-id="widgetPreferences.searchEngineId"
+      v-model:search-engine-id="extensionSearchEngineId"
       v-model:search-open-mode="extensionSearchOpenMode"
       v-model:search-history-enabled="extensionSearchHistoryEnabled"
       v-model:sidebar-position="sidebarPosition"
       v-model:sidebar-auto-hide="sidebarAutoHide"
       v-model:sidebar-wheel-switch="sidebarWheelSwitch"
       v-model:sidebar-density="sidebarDensity"
+      :initial-page="settingsPage"
       :groups="groups"
-      :search-history-count="widgetPreferences.searchHistory.length"
+      :search-history-count="localSearchHistory.length"
       :sync-status="extensionSyncStatus"
       :sync-revision="syncRevision"
       @group-icon-saved="handleGroupIconSaved"
@@ -2690,18 +2981,20 @@ onUnmounted(() => {
       </div>
     </NModal>
 
-    <IconGalleryModal v-model:show="showIconGallery" :page-id="activeTabId" :pages="groupTabs" :initial-section="addCenterSection" :can-add="authStore.visitMode === VisitMode.VISIT_MODE_LOGIN && Boolean(authStore.token)" :added-counts="extensionWidgetAddedCounts" :existing-urls="activeGroupItems.map(item => item.url)" :busy="addingExtensionWidget" :create-page="createGroupFromAddCenter" @update:page-id="selectGroup" @add-widget="addExtensionWidget" @done="handleEditSuccess" @login="goToIconLogin" />
+    <IconGalleryModal v-if="mountIconGallery" v-model:show="showIconGallery" :page-id="activeTabId" :pages="groupTabs" :initial-section="addCenterSection" :initial-query="addCenterQuery" :can-add="authStore.visitMode === VisitMode.VISIT_MODE_LOGIN && Boolean(authStore.token)" :added-counts="extensionWidgetAddedCounts" :existing-urls="activeGroupItems.map(item => item.url)" :busy="addingExtensionWidget" :create-page="createGroupFromAddCenter" @update:page-id="selectGroup" @add-widget="addExtensionWidget" @done="handleEditSuccess" @login="goToIconLogin" />
 
-    <WidgetSettingsModal v-model:show="extensionWidgetSettingsVisible" :instance="extensionWidgetSettingsInstance" @save="applyExtensionWidgetSettings" />
+    <WidgetSettingsModal v-if="mountWidgetSettings" v-model:show="extensionWidgetSettingsVisible" :instance="extensionWidgetSettingsInstance" @save="applyExtensionWidgetSettings" />
 
     <!-- 壁纸库 / Wallhaven 选择弹窗 -->
     <WallpaperLibraryModal
+      v-if="mountWallpaperLibrary"
       v-model:show="showWallpaperModal"
       @select="handleWallpaperSelect"
     />
 
     <!-- 离线冲突裁决弹窗 -->
     <ConflictResolverModal
+      v-if="mountConflictResolver"
       v-model:show="conflictModalVisible"
       :conflict="currentConflict"
       @resolve="onResolveConflict"
@@ -2709,6 +3002,7 @@ onUnmounted(() => {
 
     <!-- 离线队列管理 -->
     <OfflineQueueManager
+      v-if="mountQueueManager"
       v-model:show="queueManagerVisible"
       :account-id="authStore.userInfo?.id"
       @replay="triggerOfflineReplay()"
@@ -3645,12 +3939,39 @@ onUnmounted(() => {
 
 .workspace-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   flex: none;
   width: 100%;
   gap: 16px;
   min-height: 36px;
+}
+.quick-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding: 6px 10px;
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 550;
+  border: 1px solid var(--ext-border);
+  border-radius: 12px;
+  background: var(--ext-surface);
+  color: var(--ext-text);
+  cursor: pointer;
+}
+.quick-trigger:hover, .quick-trigger:focus-visible { color: var(--ext-accent); border-color: var(--ext-accent); }
+.quick-trigger > svg { width: 16px; height: 16px; }
+.quick-trigger kbd { padding: 0 6px; border: 1px solid var(--ext-border); border-radius: 5px; color: var(--ext-text-muted); font: 12px/18px monospace; }
+@media (max-width: 720px) {
+  .workspace-heading { gap: 8px; }
+  .quick-trigger kbd { display: none; }
+  .workspace-heading .sync-status-banner { order: 1; max-width: 100%; }
+}
+@media (max-width: 430px) {
+  .quick-trigger span { display: none; }
 }
 .workspace-brand {
   display: inline-flex;

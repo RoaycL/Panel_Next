@@ -10,6 +10,8 @@ export interface StorageChangeEvent {
 
 export interface StorageAdapter {
   getItem: (key: string) => string | null
+  /** Re-read a single persisted key inside a cross-tab transaction. */
+  getFreshItem?: (key: string) => Promise<string | null>
   keys?: () => string[]
   setItem: (key: string, value: string) => void
   removeItem: (key: string) => void
@@ -19,7 +21,18 @@ export interface StorageAdapter {
   subscribe?: (listener: (change: StorageChangeEvent) => void) => () => void
 }
 
+export type RenewalResult = 'renewed' | 'changed' | 'rejected' | 'unavailable'
+
 export interface RuntimeAdapter {
+  /** Extension pages ask their background worker to rotate and persist a session. */
+  renewSession?: (request: {
+    origin: string
+    mode: 'device' | 'legacy'
+    accessToken: string
+    loginId?: string | null
+    device: import('./device').DeviceIdentity
+    language: string
+  }) => Promise<RenewalResult>
   readonly kind: RuntimeKind
   readonly storage: StorageAdapter
   ready: () => Promise<void>

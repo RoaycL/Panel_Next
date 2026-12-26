@@ -56,7 +56,8 @@ globalThis.chrome = {
 globalThis.fetch = async () => { workerCalls++; return { ok: true, json: async () => [] } }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 try {
-  const worker = fs.readFileSync(new URL('../extension/service-worker.js', import.meta.url), 'utf8').replace("'./update-check.mjs'", JSON.stringify(new URL('../extension/update-check.mjs', import.meta.url).href))
+  const worker = fs.readFileSync(new URL('../extension/service-worker.js', import.meta.url), 'utf8')
+    .replace(/'\.\/(update-check|session-renewal)\.mjs'/g, (_, name) => JSON.stringify(new URL(`../extension/${name}.mjs`, import.meta.url).href))
   await import(`data:text/javascript;base64,${Buffer.from(worker).toString('base64')}`)
   await flush()
   assert.equal(alarm.periodInMinutes, 10)

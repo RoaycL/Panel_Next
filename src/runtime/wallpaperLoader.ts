@@ -29,7 +29,12 @@ export function useLoadedWallpaper(source: Readonly<Ref<string>>) {
   watch(source, async url => {
     const current = ++generation
     error.value = ''
-    if (!url) { displayed.value = ''; return }
+    if (!url) {
+      // A later failure must not restore a wallpaper the user cleared.
+      loaded = ''
+      displayed.value = ''
+      return
+    }
     // With nothing on screen there is no old image to keep, so waiting for the
     // preload would only show a blank page. Let the browser paint from cache.
     if (!displayed.value) displayed.value = url

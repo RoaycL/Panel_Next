@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { useAppStore, useAuthStore, usePanelState, useUserStore } from '@/store'
 import { languageOptions } from '@/utils/defaultData'
 import type { Language, Theme } from '@/store/modules/app/helper'
-import { logout } from '@/api'
+import { finishSignOut, signOut } from '@/store/modules/auth/signOut'
 import { RoundCardModal, SvgIcon } from '@/components/common/'
 import ProfileAvatar from '@/components/common/ProfileAvatar/index.vue'
 import { updateInfo, updatePassword } from '@/api/system/user'
@@ -154,9 +154,12 @@ const updatePasswordModalFormRules: FormRules = {
 }
 
 async function logoutApi() {
-  await logout()
+  const failure = await signOut()
+  if (failure) {
+    ms.error(t(failure))
+    return false
+  }
   userStore.resetUserInfo()
-  authStore.removeToken()
   panelState.removeState()
   appStore.removeToken()
   ms.success(t('settingUserInfo.logoutSuccess'))
@@ -179,13 +182,16 @@ async function handleSaveInfo() {
   }
 
   isSavingProfile.value = true
+  const scope = authStore.captureSession()
   try {
     const { code, msg } = await updateInfo({ name, mail, headImage })
     if (code !== 0) {
       ms.error(`${t('common.editFail')}:${msg}`)
       return
     }
+    if (!authStore.isSessionCurrent(scope)) return
     const savedUser = await updateLocalUserInfo()
+    if (!authStore.isSessionCurrent(scope)) return
     if ((savedUser.headImage || '') !== headImage) {
       ms.error('头像保存结果与提交内容不一致，请重试；已保留当前编辑内容')
       return
@@ -203,31 +209,34 @@ async function handleSaveInfo() {
 
 function handleUpdatePassword(e: MouseEvent) {
   e.preventDefault()
-  formRef.value?.validate((errors) => {
-    if (errors) {
-      console.warn(errors)
-      return
-    }
-
-    if (updatePasswordModalState.value.form.password !== updatePasswordModalState.value.form.confirmPassword) {
+  const scope = authStore.captureSession()
+  formRef.value?.validate(async (errors) => {
+    if (errors || !authStore.isSessionCurrent(scope)) return
+    const { form } = updatePasswordModalState.value
+    if (form.password !== form.confirmPassword) {
       ms.error(t('settingUserInfo.confirmPasswordInconsistentMsg'))
       return
     }
     updatePasswordModalState.value.loading = true
-    updatePassword(updatePasswordModalState.value.form.oldPassword, updatePasswordModalState.value.form.password).then(({ code }) => {
-      if (code === 0) {
-        // 成功
-        updatePasswordModalState.value.show = false
-        updatePasswordModalState.value.form.oldPassword = ''
-        updatePasswordModalState.value.form.password = ''
-        updatePasswordModalState.value.form.confirmPassword = ''
-        ms.success(t('common.success'))
+    try {
+      const { code } = await updatePassword(form.oldPassword, form.password)
+      if (code !== 0) return
+      const failure = await finishSignOut(scope)
+      if (failure) {
+        ms.error(t(failure))
+        return
       }
-    }).finally(() => {
-      updatePasswordModalState.value.loading = false
-    }).catch(() => {
+      updatePasswordModalState.value.show = false
+      form.oldPassword = form.password = form.confirmPassword = ''
+      ms.success(t('defaultPassword.done'))
+      showLogin()
+    }
+    catch {
       ms.error(t('common.serverError'))
-    })
+    }
+    finally {
+      updatePasswordModalState.value.loading = false
+    }
   })
 }
 
@@ -237,9 +246,7 @@ function handleLogout() {
     content: t('settingUserInfo.confirmLogoutText'),
     positiveText: t('common.confirm'),
     negativeText: t('common.cancel'),
-    onPositiveClick: () => {
-      logoutApi()
-    },
+    onPositiveClick: logoutApi,
   })
 }
 

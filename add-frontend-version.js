@@ -11,8 +11,7 @@ try {
 }
 catch {
   // 读取失败时回退到日期标记
-  const moment = require('moment')
-  appVersion = moment().utc().format('YYYYMMDD')
+  appVersion = new Date().toISOString().slice(0, 10).replaceAll('-', '')
 }
 
 const versionLine = `VITE_APP_VERSION=${appVersion}`

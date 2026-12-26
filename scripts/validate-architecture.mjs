@@ -1,6 +1,5 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import fg from 'fast-glob'
 
 const allowedPlatformFiles = new Set([
   'src/runtime/extension.ts',
@@ -16,7 +15,9 @@ const forbidden = [
 ]
 
 const violations = []
-for (const file of await fg('src/**/*.{ts,tsx,vue}', { onlyFiles: true })) {
+for (const entry of fs.readdirSync('src', { recursive: true, withFileTypes: true })) {
+  if (!entry.isFile() || !/\.(?:tsx?|vue)$/.test(entry.name)) continue
+  const file = path.join(entry.parentPath, entry.name)
   const normalized = file.split(path.sep).join('/')
   if (allowedPlatformFiles.has(normalized))
     continue

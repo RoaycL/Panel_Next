@@ -85,6 +85,7 @@ async function loginPost() {
   if (loading.value)
     return
   loading.value = true
+  const scope = authStore.captureSession()
   try {
     const res = await login<Login.DeviceSessionLoginResponse>({
       ...form.value,
@@ -94,12 +95,16 @@ async function loginPost() {
     if (res.code === 0) {
       const session = res.data as Login.DeviceSessionLoginResponse
       const user = session.user
-      authStore.setDeviceSession(session)
       try {
-        await runtime.storage.flush?.()
+        if (!await authStore.saveDeviceLogin(session, scope)) {
+          ms.warning(t('login.sessionChanged'))
+          return
+        }
       }
-      catch {
-        ms.warning(t('login.sessionSaveWarning'))
+      catch (error) {
+        console.warn('Sign-in failed while saving the local session', error instanceof Error ? error.name : 'StorageError')
+        ms.error(t('login.sessionSaveWarning'))
+        return
       }
       ms.success(`Hi ${user.name}, ${t('login.welcomeMessage')}`)
       if (embedded)
@@ -115,9 +120,8 @@ async function loginPost() {
       }
     }
   }
-  catch (error) {
-    ms.error(t('common.networkError'))
-    console.error(error)
+  catch {
+    ms.error(t(authStore.isSessionCurrent(scope) ? 'common.networkError' : 'login.sessionChanged'))
   }
   finally {
     loading.value = false

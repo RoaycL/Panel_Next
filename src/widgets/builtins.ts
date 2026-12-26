@@ -1,11 +1,18 @@
 import type { TrendingSource } from '@/api/trending'
 import type { WidgetConfigSchema, WidgetInstance } from './types'
+import type { FocusConfig } from './builtin/focusTimer'
+import type { WorldClockConfig } from './builtin/worldClock'
+import { WORLD_CITIES } from './builtin/worldClock'
 import type { WorkdayFont } from './builtin/workday'
 import { TRENDING_SOURCES } from '@/api/trending'
 import { TIME_PATTERN, WORKDAYS_PATTERN, WORKDAY_FONTS } from './builtin/workday'
 import * as field from './schema'
 import { defineConfigSchema } from './schema'
 import { defineWidget } from './define'
+import { dailyWidgets } from './builtin/definitions'
+import { playWidgets } from './builtin/play/definitions'
+import { mediaWidgets } from './builtin/media/definitions'
+import { onlineWidgets } from './builtin/online/definitions'
 import { serializeWidgetLayout, widgetRegistry } from './registry'
 
 // 序列化实现与出口兜底校验位于 ./registry（便于独立测试），此处保留稳定导出。
@@ -68,6 +75,16 @@ const clockSchema = defineConfigSchema<ClockWidgetConfig>({
 
 const emptySchema: WidgetConfigSchema<Record<string, never>> = defineConfigSchema({})
 
+const defaultWorldClock: WorldClockConfig = { city1: 'taipei', city2: 'london', city3: 'newyork' }
+const worldClockSchema = defineConfigSchema<WorldClockConfig>({
+  city1: field.enumeration({ values: WORLD_CITIES, default: defaultWorldClock.city1, label: 'worldClockWidget.city1' }),
+  city2: field.enumeration({ values: WORLD_CITIES, default: defaultWorldClock.city2, label: 'worldClockWidget.city2' }),
+  city3: field.enumeration({ values: WORLD_CITIES, default: defaultWorldClock.city3, label: 'worldClockWidget.city3' }),
+})
+const habitSchema = defineConfigSchema<{ title: string }>({
+  title: field.string({ default: '', max: 40, label: 'habitWidget.name', description: 'habitWidget.renameHint' }),
+})
+
 const searchSchema = defineConfigSchema<SearchWidgetConfig>({
   background: field.color({ default: '#2a2a2a6b', max: 128, label: 'widgetLayout.fields.background' }),
   textColor: field.color({ default: 'white', max: 128, label: 'widgetLayout.fields.textColor' }),
@@ -88,6 +105,11 @@ const countdownSchema = defineConfigSchema<CountdownWidgetConfig>({
   title: field.string({ min: 1, max: 40, label: 'widgetLayout.fields.title' }),
   date: field.isoDate({ label: 'widgetLayout.fields.date' }),
   repeat: field.enumeration<CountdownRepeat>({ values: ['none', 'yearly'], default: 'yearly', label: 'widgetLayout.fields.repeat' }),
+})
+
+const focusSchema = defineConfigSchema<FocusConfig>({
+  focusMinutes: field.integer({ default: 25, min: 1, max: 120, label: 'focusTimer.focusMinutes', description: 'focusTimer.hint' }),
+  breakMinutes: field.integer({ default: 5, min: 1, max: 60, label: 'focusTimer.breakMinutes' }),
 })
 
 const notesSchema = defineConfigSchema<NotesWidgetConfig>({
@@ -154,6 +176,50 @@ if (!widgetRegistry.get('core.clock')) {
     meta: { title: 'widgetLayout.types.core.countdown' },
     load: () => import('./builtin/CountdownWidget.vue').then(module => module.default),
   })).register(defineWidget({
+    type: 'core.focus', currentVersion: 1, configSchema: focusSchema,
+    defaultConfig: () => ({ focusMinutes: 25, breakMinutes: 5 }),
+    size: { default: { columns: 3, rows: 2 }, min: { columns: 2, rows: 2 }, max: { columns: 4, rows: 2 } },
+    meta: { title: 'widgetLayout.types.core.focus' },
+    capabilities: ['storage'],
+    load: () => import('./builtin/FocusWidget.vue').then(module => module.default),
+  })).register(defineWidget({
+    type: 'core.calculator', currentVersion: 1, configSchema: emptySchema,
+    defaultConfig: () => ({}),
+    size: { default: { columns: 4, rows: 2 }, min: { columns: 3, rows: 2 }, max: { columns: 4, rows: 2 } },
+    meta: { title: 'widgetLayout.types.core.calculator' },
+    load: () => import('./builtin/CalculatorWidget.vue').then(module => module.default),
+  })).register(defineWidget({
+    type: 'core.converter', currentVersion: 1, configSchema: emptySchema,
+    defaultConfig: () => ({}),
+    size: { default: { columns: 4, rows: 2 }, min: { columns: 3, rows: 2 }, max: { columns: 4, rows: 2 } },
+    meta: { title: 'widgetLayout.types.core.converter' },
+    load: () => import('./builtin/ConverterWidget.vue').then(module => module.default),
+  })).register(defineWidget({
+    type: 'core.qr', currentVersion: 1, configSchema: emptySchema,
+    defaultConfig: () => ({}),
+    size: { default: { columns: 4, rows: 2 }, min: { columns: 3, rows: 2 }, max: { columns: 4, rows: 2 } },
+    meta: { title: 'widgetLayout.types.core.qr' },
+    load: () => import('./builtin/QrWidget.vue').then(module => module.default),
+  })).register(defineWidget({
+    type: 'core.habit', currentVersion: 1, configSchema: habitSchema,
+    defaultConfig: () => ({ title: '' }),
+    size: { default: { columns: 3, rows: 2 }, min: { columns: 2, rows: 2 }, max: { columns: 4, rows: 2 } },
+    meta: { title: 'widgetLayout.types.core.habit' },
+    capabilities: ['storage'],
+    load: () => import('./builtin/HabitWidget.vue').then(module => module.default),
+  })).register(defineWidget({
+    type: 'core.worldclock', currentVersion: 1, configSchema: worldClockSchema,
+    defaultConfig: () => ({ ...defaultWorldClock }),
+    size: { default: { columns: 3, rows: 2 }, min: { columns: 2, rows: 2 }, max: { columns: 4, rows: 2 } },
+    meta: { title: 'widgetLayout.types.core.worldclock' },
+    load: () => import('./builtin/WorldClockWidget.vue').then(module => module.default),
+  })).register(defineWidget({
+    type: 'core.progress', currentVersion: 1, configSchema: emptySchema,
+    defaultConfig: () => ({}),
+    size: { default: { columns: 3, rows: 2 }, min: { columns: 2, rows: 2 }, max: { columns: 4, rows: 2 } },
+    meta: { title: 'widgetLayout.types.core.progress' },
+    load: () => import('./builtin/ProgressWidget.vue').then(module => module.default),
+  })).register(defineWidget({
     type: 'core.notes', currentVersion: 1, configSchema: notesSchema,
     defaultConfig: () => ({ title: '' }),
     size: { default: { columns: 4, rows: 2 }, min: { columns: 2, rows: 2 }, max: { columns: 4, rows: 2 } },
@@ -187,6 +253,9 @@ if (!widgetRegistry.get('core.clock')) {
     load: () => import('./builtin/WorkdayWidget.vue').then(module => module.default),
     settings: () => import('./builtin/WorkdaySettings.vue').then(module => module.default),
   }))
+
+  for (const definition of [...dailyWidgets, ...playWidgets, ...onlineWidgets, ...mediaWidgets])
+    widgetRegistry.register<unknown>(definition)
 }
 
 export function createHeaderClockWidget(hideSecond: boolean): WidgetInstance<ClockWidgetConfig> {

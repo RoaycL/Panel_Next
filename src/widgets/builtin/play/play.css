@@ -1,0 +1,24 @@
+.pn-play {
+  --play-dark: #123e49;
+  --play-a: #cefcf3;
+  --play-b: #71d7db;
+  --play-accent: #05796e;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  color: var(--play-dark);
+  background: radial-gradient(ellipse at 87% 42%, #ffffff65, transparent 45%), linear-gradient(125deg, var(--play-a), var(--play-b));
+  text-shadow: none;
+  line-height: 1.25;
+  border-radius: var(--pn-radius-large, 16px);
+  box-shadow: var(--pn-widget-shadow);
+  container-type: size;
+  isolation: isolate;
+}
+.pn-play[data-type="core.merge"] { --play-dark: #422a63; --play-a: #f3eaff; --play-b: #c7a0fb; --play-accent: #7542c1; }
+.pn-play[data-type="core.arcade"] { --play-dark: #2b2450; --play-a: #ffddce; --play-b: #ff93a5; --play-accent: #ac254d; }
+.pn-play[data-type="core.bell"] { --play-dark: #512917; --play-a: #fff0cb; --play-b: #e9ac65; --play-accent: #944627; }
+.pn-play[data-type="core.typing"] { --play-dark: #163460; --play-a: #def6ff; --play-b: #8cbbff; --play-accent: #2656c6; }
+.pn-play[data-type="core.personality"] { --play-dark: #47214b; --play-a: #ffeaf5; --play-b: #cfaaef; --play-accent: #922e85; }
+.pn-play[data-type="core.avatar"] { --play-dark: #50253d; --play-a: #fff0c7; --play-b: #ffaa7d; --play-accent: #a4394e; }
+.pn-play[data-type="core.identicon"] { --play-dark: #113c39; --play-a: #dfffe2; --play-b: #69cfb7; --play-accent: #116557; }

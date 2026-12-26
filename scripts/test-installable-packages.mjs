@@ -60,6 +60,12 @@ assert.ok(schema.validateThemeWallpapers({ dark: '//evil.invalid/a.jpg' }))
 assert.ok(schema.validateThemeWallpaperMap({ 'core.default': { light: 'data:image/png;base64,abc' } }))
 const sharedSelection = wallpaper.withThemeWallpaper(selection, 'light', '/shared.jpg', true)
 assert.equal(wallpaper.resolveThemeWallpaper(sharedSelection, undefined, 'dark'), '/shared.jpg')
+const quickPick = wallpaper.withDashboardWallpaper(selection, undefined, 'dark', '/new.jpg')
+assert.deepEqual(quickPick.wallpapers['core.default'], { light: '/day.jpg', dark: '/new.jpg' })
+const sharedPick = wallpaper.withDashboardWallpaper(sharedSelection, undefined, 'light', '/both.jpg')
+assert.deepEqual(sharedPick.wallpapers['core.default'], { light: '/both.jpg', dark: '/both.jpg' })
+const defaultPick = wallpaper.withDashboardWallpaper(themes.createSelection('core.default', 'auto'), { wallpapers: { dark: '/night.jpg' } }, 'dark', '/moon.jpg', '/legacy.jpg')
+assert.deepEqual(defaultPick.wallpapers['core.default'], { light: '/legacy.jpg', dark: '/moon.jpg' })
 const other = { ...selection, themeId: 'test.other' }
 assert.equal(wallpaper.resolveThemeWallpaper(other, { wallpapers: { dark: '/package.jpg' } }, 'dark'), '/package.jpg')
 const plugin = {

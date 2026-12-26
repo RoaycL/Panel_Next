@@ -121,6 +121,12 @@ function isBootstrapAccount(value: unknown): value is Sync.BootstrapAccount {
     && isInteger(value.status)
 }
 
+export function isBootstrapUnchanged(value: unknown, revision: Sync.Revision | undefined, accountId?: number): value is Sync.BootstrapUnchanged {
+  return isRecord(value) && value.unchanged === true && value.schemaVersion === BOOTSTRAP_SCHEMA_VERSION
+    && isSyncRevision(revision) && value.revision === revision && isTimestamp(value.generatedAt)
+    && isBootstrapAccount(value.account) && value.account.id === accountId && !('panel' in value)
+}
+
 export function isBootstrapResponseV1(value: unknown): value is Sync.BootstrapResponseV1 {
   if (!isRecord(value) || value.schemaVersion !== BOOTSTRAP_SCHEMA_VERSION)
     return false
@@ -202,12 +208,14 @@ function normalizeSnapshotEnvelope(
   return scoped
 }
 
-export function serializeBootstrapSnapshot(
+/** Invalid input must be rejected. A valid oversized snapshot remains usable
+ * in memory even though it cannot replace the offline copy. */
+export function prepareBootstrapSnapshot(
   data: unknown,
   serverOrigin: string,
   expectedAccountId: number,
   savedAt = new Date().toISOString(),
-): string | null {
+): { data: Sync.BootstrapResponseV1, serialized: string | null } | null {
   if (!isServerOrigin(serverOrigin) || !isSafeId(expectedAccountId) || !isTimestamp(savedAt) || !isBootstrapResponseV1(data))
     return null
   if (data.account.id !== expectedAccountId)
@@ -221,7 +229,16 @@ export function serializeBootstrapSnapshot(
     data,
   }
   const serialized = JSON.stringify(envelope)
-  return utf8Size(serialized) <= MAX_BOOTSTRAP_SNAPSHOT_BYTES ? serialized : null
+  return { data, serialized: utf8Size(serialized) <= MAX_BOOTSTRAP_SNAPSHOT_BYTES ? serialized : null }
+}
+
+export function serializeBootstrapSnapshot(
+  data: unknown,
+  serverOrigin: string,
+  expectedAccountId: number,
+  savedAt?: string,
+): string | null {
+  return prepareBootstrapSnapshot(data, serverOrigin, expectedAccountId, savedAt)?.serialized ?? null
 }
 
 export function parseBootstrapSnapshot(

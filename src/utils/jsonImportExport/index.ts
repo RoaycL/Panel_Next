@@ -1,5 +1,5 @@
-import CryptoJS from 'crypto-js'
-import moment from 'moment'
+import MD5 from 'crypto-js/md5'
+import { formatLocalTime } from '../localTime'
 
 const VERSION = 1 // 当前配置文件版本
 const ALLOW_LOW_VERSION = 1 // 最小支持的配置文件版本号
@@ -24,8 +24,7 @@ export interface JsonStructure {
   appName: 'Panel-Next-Config'
   exportTime: string
   appVersion: string
-  icons?: any
-  // styleConfig: Panel.panelConfig
+  icons?: IconGroup[]
   md5: string
 }
 
@@ -58,14 +57,14 @@ export function exportJson(appVersion?: string): ExportJsonResult {
   const jsonData: JsonStructure = {
     version: VERSION,
     appName: APPNAME,
-    exportTime: moment().format('YYYY-MM-DD HH:mm:ss'),
+    exportTime: formatLocalTime(new Date()),
     appVersion: appVersion || '',
     md5: '',
   }
 
-  // MD5 生成函数
-  function generateMD5AndUpdate() {
-    jsonData.md5 = generateMD5(JSON.stringify(jsonData))
+  function serialize() {
+    jsonData.md5 = checksum(jsonData)
+    return JSON.stringify(jsonData)
   }
 
   return {
@@ -77,22 +76,19 @@ export function exportJson(appVersion?: string): ExportJsonResult {
 
     // 导出json文件
     exportFile() {
-      generateMD5AndUpdate()
-      const jsonString = JSON.stringify(jsonData)
+      const jsonString = serialize()
       if (jsonString) {
         const blob = new Blob([jsonString], { type: 'application/json' })
         const link = document.createElement('a')
         link.href = URL.createObjectURL(blob)
-        link.download = `SunPanel-Data${moment().format('YYYYMMDDHHmm')}.sun-panel.json`
+        link.download = `SunPanel-Data${formatLocalTime(new Date()).slice(0, 16).replace(/\D/g, '')}.sun-panel.json`
         link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 0)
       }
     },
 
     // 返回字符串
-    string() {
-      generateMD5AndUpdate()
-      return JSON.stringify(jsonData)
-    },
+    string: serialize,
   }
 }
 
@@ -107,27 +103,32 @@ export interface ImportJsonResult {
 }
 
 // 导入json数据
-export function importJsonString(jsonString: string): ImportJsonResult | null {
-  let data: any
+export function importJsonString(jsonString: string): ImportJsonResult {
+  let jsonStruct: JsonStructure
   try {
-    data = JSON.parse(jsonString)
+    jsonStruct = JSON.parse(jsonString)
   }
   catch {
-    throw new FormatError('file format error')
-    return null
+    throw new FormatError('配置文件不是有效的 JSON')
   }
-
-  const jsonStruct = transformJson(data)
-  const md5 = generateMD5(jsonString)
-
-  if (!jsonStruct) {
-    throw new FormatError('file format error')
-    return null
+  if (!jsonStruct || !Number.isSafeInteger(jsonStruct.version))
+    throw new FormatError('配置缺少整数版本号 version')
+  if (jsonStruct.version < ALLOW_LOW_VERSION)
+    throw new ConfigVersionLowError('配置版本过旧')
+  for (const key of ['appName', 'exportTime', 'appVersion', 'md5'] as const) {
+    if (typeof jsonStruct[key] !== 'string')
+      throw new FormatError(`配置字段 ${key} 必须是字符串`)
   }
-
-  if (data.version < ALLOW_LOW_VERSION)
-    throw new ConfigVersionLowError('')
-
+  if (jsonStruct.icons !== undefined) {
+    if (!Array.isArray(jsonStruct.icons)) throw new FormatError('icons 必须是分组数组')
+    for (const [index, group] of jsonStruct.icons.entries()) {
+      if (typeof group?.title !== 'string' || !Array.isArray(group.children))
+        throw new FormatError(`icons[${index}] 缺少标题或内容列表`)
+      if (group.children.some(item => typeof item?.title !== 'string'))
+        throw new FormatError(`icons[${index}] 中有图标缺少标题`)
+    }
+  }
+  const md5 = checksum(jsonStruct)
   return {
     isPassCheckMd5: () => md5 === jsonStruct.md5,
     isPassCheckConfigVersionOld: () => !(jsonStruct.version < VERSION),
@@ -143,44 +144,9 @@ export function importJsonString(jsonString: string): ImportJsonResult | null {
   }
 }
 
-function transformJson(jsonData: any): JsonStructure | null {
-  // 检查必须存在的键
-  const requiredKeys: Array<keyof JsonStructure> = ['version', 'appName', 'exportTime', 'appVersion', 'md5']
-  for (const key of requiredKeys) {
-    if (!(key in jsonData))
-      return null
-  }
-
-  // 使用类型断言将 JSON 数据转换为指定类型
-  const transformedData: JsonStructure = jsonData as JsonStructure
-
-  // 返回转换后的数据
-  return transformedData
-}
-
-function generateMD5(jsonString: string): string {
-  try {
-    // 解析 JSON 字符串
-    const data: any = JSON.parse(jsonString)
-    // 移除 md5 字段及其对应的值
-    removeMD5Field(data)
-    // 将修改后的 JSON 对象转换回字符串
-    const modifiedJsonString = JSON.stringify(data)
-    // 使用 crypto-js 计算 MD5 值
-    const md5 = CryptoJS.MD5(modifiedJsonString).toString()
-    return md5
-  }
-  catch {
-    return ''
-  }
-}
-
-function removeMD5Field(obj: any): void {
-  for (const key in obj) {
-    if (key === 'md5') {
-      // 移除 md5 字段
-      delete obj[key]
-      return
-    }
-  }
+// Keep the existing file format and key order, without a second parse.
+function checksum(value: JsonStructure) {
+  const copy: Partial<JsonStructure> = { ...value }
+  delete copy.md5
+  return MD5(JSON.stringify(copy)).toString()
 }

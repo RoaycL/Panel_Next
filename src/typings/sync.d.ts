@@ -11,6 +11,7 @@ declare namespace Sync {
   }
 
   type BootstrapResponse = BootstrapResponseV1
+  type BootstrapUnchanged = Omit<BootstrapResponseV1, 'panel'> & { unchanged: true }
 
   type ChangeResourceType = 'panel' | 'group' | 'item'
   type ChangeOperation = 'upsert' | 'delete'

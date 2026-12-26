@@ -19,6 +19,9 @@ export function useAuthStore() {
   return {
     token: 'super-secret-project-jwt-token',
     authMode: 'web',
+    captureSession: () => ({ signedIn: true }),
+    checkSession: async () => true,
+    isSessionCurrent: () => true,
     refreshSession: async () => false,
     removeToken: () => {},
   }

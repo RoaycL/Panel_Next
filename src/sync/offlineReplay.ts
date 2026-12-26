@@ -13,6 +13,7 @@ import {
   writeOfflineQueue,
 } from './offlineQueue'
 import {
+  deleteTargets,
   evaluateConflict,
 } from './conflictResolver'
 import type { OfflineMutation } from './offlineQueue'
@@ -157,7 +158,7 @@ async function replayOfflineQueueInternal(
     mutation.status = 'replaying'
     let outcome: MutationOutcome
     try {
-      outcome = await executeMutationAction(mutation, currentRemoteBootstrap.panel.config)
+      outcome = await executeMutationAction(mutation, currentRemoteBootstrap)
     }
     catch (err) {
       if (err instanceof HttpRequestError && !err.retryable) {
@@ -291,7 +292,7 @@ export async function replayOfflineQueue(
  * - 业务失败（code!==0）→ 可能以普通响应对象 reject，或正常 resolve；
  *   统一收敛为 MutationOutcome 交由上层决定「跳过继续」还是「暂停」。
  */
-async function executeMutationAction(mutation: OfflineMutation, remotePanel: Panel.panelConfig): Promise<MutationOutcome> {
+async function executeMutationAction(mutation: OfflineMutation, remote: Sync.BootstrapResponseV1): Promise<MutationOutcome> {
   const send = async (): Promise<MutationOutcome> => {
     const payload = mutation.payload
 
@@ -300,13 +301,15 @@ async function executeMutationAction(mutation: OfflineMutation, remotePanel: Pan
       case 'item.edit': {
         const itemPayload = { ...(payload as Panel.ItemInfo) }
         delete (itemPayload as any).revision
-        const res = await editItem(itemPayload, false)
+        const res = await editItem(itemPayload, false, mutation.action === 'item.add' ? mutation.idempotencyKey : undefined)
         return toOutcome(res)
       }
 
       case 'item.delete': {
-        const ids = (payload as any)?.ids || [mutation.resourceId]
-        const res = await deleteItems(ids, false)
+        const existing = new Set(remote.panel.groups.flatMap(group => group.items.map(item => item.id)))
+        const ids = deleteTargets(mutation).filter(id => existing.has(id))
+        if (!ids.length) return { ok: true }
+        const res = await deleteItems(ids, false, remote.revision)
         return toOutcome(res)
       }
 
@@ -319,13 +322,15 @@ async function executeMutationAction(mutation: OfflineMutation, remotePanel: Pan
       case 'group.edit': {
         const groupPayload = { ...(payload as Panel.ItemIconGroup) }
         delete (groupPayload as any).revision
-        const res = await editGroup(groupPayload, false)
+        const res = await editGroup(groupPayload, false, mutation.action === 'group.add' ? mutation.idempotencyKey : undefined)
         return toOutcome(res)
       }
 
       case 'group.delete': {
-        const ids = (payload as any)?.ids || [mutation.resourceId]
-        const res = await deleteGroups(ids, false)
+        const existing = new Set(remote.panel.groups.map(group => group.id))
+        const ids = deleteTargets(mutation).filter(id => existing.has(id))
+        if (!ids.length) return { ok: true }
+        const res = await deleteGroups(ids, false, remote.revision)
         return toOutcome(res)
       }
 
@@ -338,7 +343,7 @@ async function executeMutationAction(mutation: OfflineMutation, remotePanel: Pan
         // panel.set 是整份 panelConfig 写入，必须与实时主题/壁纸/布局保存共用进程内队列；
         // navigator.locks 继续负责跨 Extension 标签页的重放互斥。
         const res = isWallpaperMutation(payload)
-          ? await setUserConfig({ panel: mergeWallpaper(remotePanel, payload.wallpaper) }, false)
+          ? await setUserConfig({ panel: mergeWallpaper(remote.panel.config, payload.wallpaper) }, false)
           : await setUserConfig(payload as Panel.userConfig, false)
         return toOutcome(res)
       }

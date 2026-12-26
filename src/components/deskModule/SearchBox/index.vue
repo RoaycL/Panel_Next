@@ -8,7 +8,7 @@ import { useAuthStore } from '@/store'
 import { VisitMode } from '@/enums/auth'
 import { getRuntime } from '@/runtime'
 import SearchHistoryPanel from '@/components/common/SearchHistoryPanel.vue'
-import { addSearchHistory, normalizeSearchHistory } from '@/runtime/searchHistory'
+import { addSearchHistory, normalizeSearchHistory, searchHistoryKey } from '@/runtime/searchHistory'
 
 import SvgSrcBaidu from '@/assets/search_engine_svg/baidu.svg'
 import SvgSrcBing from '@/assets/search_engine_svg/bing.svg'
@@ -46,15 +46,22 @@ const historyDismissed = ref(false)
 const historyEnabled = ref(true)
 const history = ref<string[]>([])
 const message = useMessage()
-const historyKey = computed(() => `PANEL_NEXT_SEARCH_HISTORY_V1:${encodeURIComponent(runtime.getServerOrigin() || 'local')}:${authStore.userInfo?.id ?? 'guest'}`)
+const historyKey = computed(() => searchHistoryKey(runtime.getServerOrigin(), authStore.userInfo?.id,
+  Boolean(authStore.token) && authStore.visitMode === VisitMode.VISIT_MODE_LOGIN, 'desk'))
 watch(historyKey, key => {
+  searchTerm.value = ''
+  isFocused.value = false
   try {
-    const saved = JSON.parse(runtime.storage.getItem(key) || '{}')
-    historyEnabled.value = saved.enabled !== false
-    history.value = historyEnabled.value ? normalizeSearchHistory(saved.entries) : []
+    const raw = runtime.storage.getItem(key)
+    // V1 could mix a public visitor with the page owner. Carry forward an
+    // opt-out, but never the queries from that ambiguous namespace.
+    const legacyKey = `PANEL_NEXT_SEARCH_HISTORY_V1:${encodeURIComponent(runtime.getServerOrigin() || 'local')}:${authStore.userInfo?.id ?? 'guest'}`
+    const saved = JSON.parse(raw ?? runtime.storage.getItem(legacyKey) ?? '{}')
+    historyEnabled.value = saved?.enabled !== false
+    history.value = raw && historyEnabled.value ? normalizeSearchHistory(saved?.entries) : []
   }
   catch { history.value = []; historyEnabled.value = true }
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 function saveHistory() {
   try { runtime.storage.setItem(historyKey.value, JSON.stringify({ enabled: historyEnabled.value, entries: history.value })) }
   catch { message.warning('搜索历史保存失败，请检查浏览器存储权限') }

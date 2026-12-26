@@ -5,7 +5,8 @@ import { isSyncRevision } from '@/sync/bootstrapSnapshot'
 import { getBootstrap } from '@/api/sync'
 import { getRuntime } from '@/runtime'
 import { useAuthStore } from '@/store/modules/auth'
-import { enqueueOfflineMutation } from '@/sync/offlineQueue'
+import type { SessionScope } from '@/store/modules/auth/helper'
+import { enqueueOfflineMutation, generateIdempotencyKey } from '@/sync/offlineQueue'
 import type { OfflineMutation, OfflineMutationAction } from '@/sync/offlineQueue'
 import { fetchChangesSince } from '@/sync/changes'
 import { beginSyncActivity, clearSyncFailure, reportSyncFailure } from '@/sync/activity'
@@ -47,19 +48,20 @@ function queueDescriptor(url: string, data: any): QueueDescriptor | null {
   return null
 }
 
-async function enqueueIfSupported(data: unknown, url: string, baseRevision: Sync.Revision | null) {
+async function enqueueIfSupported(scope: SessionScope, data: unknown, url: string, baseRevision: Sync.Revision | null, idempotencyKey?: string) {
   const runtime = getRuntime()
-  const accountId = useAuthStore().userInfo?.id
+  const { accountId } = scope
   const descriptor = queueDescriptor(url, data)
   if (runtime.kind !== 'extension' || !accountId || !descriptor)
     return false
-  await enqueueOfflineMutation(accountId, { ...descriptor, baseRevision })
+  await enqueueOfflineMutation(accountId, { ...descriptor, baseRevision, idempotencyKey },
+    scope.origin ?? undefined, () => confirmSession(scope))
   return true
 }
 
-function canQueueMutation(data: unknown, url: string) {
+function canQueueMutation(scope: SessionScope, data: unknown, url: string) {
   return getRuntime().kind === 'extension'
-    && Boolean(useAuthStore().userInfo?.id)
+    && Boolean(scope.accountId)
     && Boolean(queueDescriptor(url, data))
 }
 
@@ -75,6 +77,10 @@ function queuedResponse<T>(data: unknown, conflict = false): Response<T> {
 
 export interface MutationOptions {
   queueOnFailure?: boolean
+  /** The first send, a revision retry and an offline replay share this key. */
+  idempotencyKey?: string
+  /** A queued delete was reviewed against this snapshot, even if the page refreshed meanwhile. */
+  checkedRevision?: Sync.Revision
   /** Local replay metadata; never included in the server request. */
   queuePayload?: unknown
 }
@@ -87,8 +93,7 @@ function changeOverlaps(descriptor: QueueDescriptor, data: any, change: Sync.Cha
     case 'item.edit':
     case 'group.edit':
       return change.resourceId === String(descriptor.resourceId)
-    case 'item.delete':
-    case 'group.delete': {
+    case 'item.delete': {
       // A delete may cover several ids; any of them changing is a conflict.
       const ids: unknown[] = Array.isArray(data?.ids) ? data.ids : [descriptor.resourceId]
       return ids.some(id => String(id) === change.resourceId)
@@ -114,7 +119,9 @@ function changeOverlaps(descriptor: QueueDescriptor, data: any, change: Sync.Cha
  */
 async function rebaseRevision(url: string, data: unknown, expectedRevision: Sync.Revision): Promise<Sync.Revision | null> {
   const descriptor = queueDescriptor(url, data)
-  if (!descriptor)
+  // Deleting a group also removes its children. A newly added item is
+  // enough to invalidate a delete even though the group's revision is unchanged.
+  if (!descriptor || descriptor.action === 'group.delete')
     return null
   try {
     const page = await fetchChangesSince(expectedRevision)
@@ -127,8 +134,17 @@ async function rebaseRevision(url: string, data: unknown, expectedRevision: Sync
   }
 }
 
-function mutationScope() {
-  return `${getRuntime().getServerOrigin() ?? ''}:${useAuthStore().userInfo?.id ?? ''}`
+function assertSession(scope: SessionScope) {
+  if (!scope.signedIn || !useAuthStore().isSessionCurrent(scope))
+    throw new HttpRequestError('账号或服务器已切换，修改未提交', false)
+}
+
+// Authoritative reads are needed after waiting in a queue or before a retry:
+// a suspended tab can be behind the browser's storage change events.
+async function confirmSession(scope: SessionScope) {
+  if (!await useAuthStore().checkSession(scope))
+    throw new HttpRequestError('账号或服务器已切换，修改未提交', false)
+  assertSession(scope)
 }
 
 type SendOutcome<T> =
@@ -150,13 +166,19 @@ let durableTail: Promise<unknown> = Promise.resolve()
  * write's queue save would deadlock with it.
  */
 export async function mutationPost<T>(url: string, data: unknown, options: MutationOptions = {}): Promise<Response<T>> {
+  const action = queueDescriptor(url, data)?.action
+  if (action === 'item.add' || action === 'group.add')
+    options = { ...options, idempotencyKey: options.idempotencyKey || generateIdempotencyKey() }
   const endActivity = beginSyncActivity()
-  const scope = mutationScope()
+  const scope = useAuthStore().captureSession()
   const run = async () => {
     const step = sendTail.then(() => sendMutation<T>(url, data, options, scope))
     sendTail = step.catch(() => undefined)
     const outcome = await step
-    return outcome.kind === 'done' ? outcome.response : await settleQueuedMutation<T>(url, data, options, outcome)
+    assertSession(scope)
+    if (outcome.kind === 'done')
+      return outcome.response
+    return settleQueuedMutation<T>(scope, url, data, options, outcome)
   }
   try {
     let response: Response<T>
@@ -168,6 +190,7 @@ export async function mutationPost<T>(url: string, data: unknown, options: Mutat
     else {
       response = await run()
     }
+    assertSession(scope)
     if (response.code === 0)
       clearSyncFailure()
     else
@@ -175,7 +198,8 @@ export async function mutationPost<T>(url: string, data: unknown, options: Mutat
     return response
   }
   catch (error) {
-    reportSyncFailure(error instanceof Error ? error.message : '同步失败')
+    if (useAuthStore().isSessionCurrent(scope))
+      reportSyncFailure(error instanceof Error ? error.message : '同步失败')
     throw error
   }
   finally {
@@ -183,8 +207,9 @@ export async function mutationPost<T>(url: string, data: unknown, options: Mutat
   }
 }
 
-async function settleQueuedMutation<T>(url: string, data: unknown, options: MutationOptions, outcome: Extract<SendOutcome<T>, { kind: 'queue' }>): Promise<Response<T>> {
-  const queued = await enqueueIfSupported(options.queuePayload ?? data, url, outcome.baseRevision)
+async function settleQueuedMutation<T>(scope: SessionScope, url: string, data: unknown, options: MutationOptions, outcome: Extract<SendOutcome<T>, { kind: 'queue' }>): Promise<Response<T>> {
+  const queued = await enqueueIfSupported(scope, options.queuePayload ?? data, url, outcome.baseRevision, options.idempotencyKey)
+  assertSession(scope)
   if (outcome.conflict) {
     notifySyncConflict()
     return queued ? queuedResponse<T>(data, true) : outcome.response!
@@ -194,21 +219,19 @@ async function settleQueuedMutation<T>(url: string, data: unknown, options: Muta
   return queuedResponse<T>(data)
 }
 
-async function sendMutation<T>(url: string, data: unknown, options: MutationOptions, scope: string): Promise<SendOutcome<T>> {
-  // A write captured for one account must never be sent with another
-  // account's token after a logout or server switch.
-  if (mutationScope() !== scope)
-    throw new HttpRequestError('账号或服务器已切换，修改未提交', false)
+async function sendMutation<T>(url: string, data: unknown, options: MutationOptions, scope: SessionScope): Promise<SendOutcome<T>> {
+  await confirmSession(scope)
   const queueOnFailure = options.queueOnFailure !== false
-  const queueSupported = queueOnFailure && canQueueMutation(data, url)
+  const queueSupported = queueOnFailure && canQueueMutation(scope, data, url)
   let expectedRevision: Sync.Revision
   // 基线不可信时（bootstrap 也拉不到）以 null 入队，冲突判定降级，避免误报。
   let revisionTrusted = true
   try {
-    expectedRevision = getSyncRevision()
+    expectedRevision = options.checkedRevision ?? getSyncRevision()
   }
   catch {
     const bootstrap = await getBootstrap()
+    await confirmSession(scope)
     if (bootstrap.code === 0 && bootstrap.data) {
       setSyncRevision(bootstrap.data.revision, { authoritative: true })
       expectedRevision = bootstrap.data.revision
@@ -224,6 +247,7 @@ async function sendMutation<T>(url: string, data: unknown, options: MutationOpti
     silentNetworkError: queueSupported,
     data: {
       expectedRevision: revision,
+      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       data,
     },
   })
@@ -234,12 +258,15 @@ async function sendMutation<T>(url: string, data: unknown, options: MutationOpti
   let sentRevision = expectedRevision
   try {
     response = await send(sentRevision)
-    if (response.code === 1502 && revisionTrusted) {
+    assertSession(scope)
+    if (response.code === 1502 && revisionTrusted && !options.checkedRevision) {
       const rebased = await rebaseRevision(url, data, sentRevision)
+      await confirmSession(scope)
       if (rebased) {
         setSyncRevision(rebased, { authoritative: true })
         sentRevision = rebased
         response = await send(rebased)
+        assertSession(scope)
       }
     }
   }

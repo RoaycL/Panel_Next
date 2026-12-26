@@ -91,7 +91,10 @@ function fieldDescription(description?: string) {
 }
 
 function selectOptions(values?: readonly string[]) {
-  return (values ?? []).map(value => ({ label: value, value }))
+  const worldClock = definition.value?.type === 'core.worldclock'
+  return (values ?? []).map(value => ({
+    label: worldClock ? t(`worldClockWidget.cities.${value}`) : value, value,
+  }))
 }
 
 function save() {
@@ -141,7 +144,7 @@ function save() {
         <span>{{ fieldLabel(key, descriptor.label) }}</span>
         <small v-if="fieldDescription(descriptor.description)">{{ fieldDescription(descriptor.description) }}</small>
         <NSwitch v-if="descriptor.kind === 'boolean'" v-model:value="draft[key] as boolean" />
-        <NSelect v-else-if="descriptor.kind === 'enum'" v-model:value="draft[key] as string" :options="selectOptions(descriptor.values)" />
+        <NSelect v-else-if="descriptor.kind === 'enum'" v-model:value="draft[key] as string" :options="selectOptions(descriptor.values)" :filterable="(descriptor.values?.length ?? 0) > 10" />
         <NInputNumber
           v-else-if="descriptor.kind === 'integer' || descriptor.kind === 'number'"
           v-model:value="draft[key] as number"

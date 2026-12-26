@@ -1,6 +1,7 @@
 import type { RuntimeAdapter, StorageAdapter, StorageChangeEvent } from './types'
 import { resolveHttpUrl } from './url'
 
+const DEFAULT_ORIGIN = 'https://next.roayc.com'
 const SERVER_ORIGIN_KEY = 'panelNext.runtime.serverOrigin'
 const DATA_PREFIX = 'panelNext.data.'
 const CONNECTION_TIMEOUT_MS = 8000
@@ -39,6 +40,7 @@ export function getExtensionUpdateBridge() {
 }
 
 interface ChromeStorageArea {
+  getKeys?: () => Promise<string[]>
   get: (keys?: null | string | string[]) => Promise<Record<string, unknown>>
   set: (items: Record<string, unknown>) => Promise<void>
   remove: (keys: string | string[]) => Promise<void>
@@ -50,6 +52,10 @@ interface ChromeStorageChange {
 }
 
 interface ChromeRuntimeApi {
+  runtime: {
+    lastError?: { message?: string }
+    sendMessage: (message: unknown, callback: (reply?: { status?: import('./types').RenewalResult }) => void) => void
+  }
   storage: {
     local: ChromeStorageArea
     onChanged: {
@@ -93,6 +99,19 @@ function normalizeServerOrigin(input: string): string {
   return url.origin
 }
 
+function configuredOrigin(input: unknown): string {
+  if (typeof input === 'string' && input) {
+    try { return normalizeServerOrigin(input) }
+    catch { /* Use the same default for old invalid settings and startup. */ }
+  }
+  return DEFAULT_ORIGIN
+}
+
+function originKeys(origin: string) {
+  const prefix = `${DATA_PREFIX}${encodeURIComponent(origin)}.`
+  return (key: string) => !key.startsWith(DATA_PREFIX) || key.startsWith(prefix)
+}
+
 export class ChromeStorageAdapter implements StorageAdapter {
   private readonly values = new Map<string, string>()
   private readonly lastPersistedValues = new Map<string, string>()
@@ -100,6 +119,7 @@ export class ChromeStorageAdapter implements StorageAdapter {
   private readonly listeners = new Set<(change: StorageChangeEvent) => void>()
   private readonly localMutations = new Map<string, Array<{ id: number, value: string | undefined }>>()
   private origin: string | null = null
+  private loading: Set<string> | null = null
   private writeQueue = Promise.resolve()
   private mutationId = 0
   private latestOpId = 0
@@ -110,17 +130,12 @@ export class ChromeStorageAdapter implements StorageAdapter {
       if (areaName !== 'local')
         return
       for (const [key, change] of Object.entries(changes)) {
-        if (typeof change.newValue === 'string') {
-          this.values.set(key, change.newValue)
-          this.lastPersistedValues.set(key, change.newValue)
-        }
-        else if (change.newValue === undefined) {
-          this.values.delete(key)
-          this.lastPersistedValues.delete(key)
-        }
-
         if (this.consumeLocalMutation(key, change.newValue))
           continue
+        // The destination scope may still be loading during a server switch.
+        if (!this.loading && this.origin && !originKeys(this.origin)(key)) continue
+        this.markChanged(key)
+        this.replaceValue(key, change.newValue)
         const normalized = this.normalizeChange(key, change)
         if (normalized)
           this.listeners.forEach(listener => listener(normalized))
@@ -200,26 +215,85 @@ export class ChromeStorageAdapter implements StorageAdapter {
     }
   }
 
-  async preload() {
-    const stored = await this.area.get(null)
-    for (const [key, value] of Object.entries(stored)) {
-      if (typeof value === 'string') {
-        this.values.set(key, value)
-        this.lastPersistedValues.set(key, value)
-      }
+  private markChanged(key: string) {
+    this.loading?.add(key)
+    const version = (this.keyVersions.get(key) ?? 0) + 1
+    this.keyVersions.set(key, version)
+    return version
+  }
+
+  private replaceValue(key: string, value: unknown) {
+    if (typeof value === 'string') {
+      this.values.set(key, value)
+      this.lastPersistedValues.set(key, value)
+    }
+    else {
+      this.values.delete(key)
+      this.lastPersistedValues.delete(key)
     }
   }
 
-  async sync() {
-    const stored = await this.area.get(null)
-    this.values.clear()
-    this.lastPersistedValues.clear()
-    for (const [key, value] of Object.entries(stored)) {
-      if (typeof value === 'string') {
-        this.values.set(key, value)
-        this.lastPersistedValues.set(key, value)
+  /** Only a validated configuration change may supply a destination. Read
+   * its data before committing the switch, so a read failure leaves the old
+   * server and its permissions intact. */
+  async preload(destination?: string) {
+    if (this.loading) throw new Error('正在读取本机配置，请稍后重试')
+    const changed = new Set<string>()
+    this.loading = changed
+    try {
+      if (this.pendingOps.length) await this.writeQueue
+      for (let attempt = 0; attempt < 3; attempt++) {
+        let data: Record<string, unknown>
+        let selected: string
+        let include: (key: string) => boolean
+        if (this.area.getKeys) {
+          const [keys, config] = await Promise.all([this.area.getKeys(), this.area.get(SERVER_ORIGIN_KEY)])
+          selected = destination ?? configuredOrigin(config[SERVER_ORIGIN_KEY])
+          include = originKeys(selected)
+          const wanted = keys.filter(key => key !== SERVER_ORIGIN_KEY && include(key))
+          data = wanted.length ? await this.area.get([...wanted, SERVER_ORIGIN_KEY]) : config
+        }
+        else {
+          // Older Chrome versions cannot enumerate keys without their values.
+          data = await this.area.get(null)
+          selected = destination ?? configuredOrigin(data[SERVER_ORIGIN_KEY])
+          include = originKeys(selected)
+        }
+        // A server change can arrive before either read returns. Never pair
+        // one server's credentials with the other server's configuration.
+        const actual = changed.has(SERVER_ORIGIN_KEY) ? this.readRuntimeValue(SERVER_ORIGIN_KEY) : data[SERVER_ORIGIN_KEY]
+        if (!destination && configuredOrigin(actual) !== selected) continue
+        if (destination) {
+          if (changed.has(SERVER_ORIGIN_KEY) || (this.origin && configuredOrigin(actual) !== this.origin))
+            throw new Error('服务器已切换，请重新加载页面')
+          await this.writeRuntimeValue(SERVER_ORIGIN_KEY, destination)
+          if (this.readRuntimeValue(SERVER_ORIGIN_KEY) !== destination)
+            throw new Error('服务器已切换，请重新加载页面')
+        }
+        // Keep edits and removals received while the snapshot was in flight.
+        for (const key of this.values.keys()) {
+          if (!include(key) || (!changed.has(key) && !Object.hasOwn(data, key)))
+            this.replaceValue(key, null)
+        }
+        for (const [key, value] of Object.entries(data)) {
+          if (!changed.has(key) && include(key)) this.replaceValue(key, value)
+        }
+        this.setOrigin(selected)
+        return
       }
+      throw new Error('读取配置时服务器发生变化，请重新加载页面')
     }
+    finally {
+      this.loading = null
+    }
+  }
+
+  sync() {
+    return this.preload()
+  }
+
+  getOrigin() {
+    return this.origin
   }
 
   readRuntimeValue(key: string) {
@@ -227,12 +301,11 @@ export class ChromeStorageAdapter implements StorageAdapter {
   }
 
   async writeRuntimeValue(key: string, value: string) {
-    const version = (this.keyVersions.get(key) ?? 0) + 1
-    this.keyVersions.set(key, version)
+    const version = this.markChanged(key)
     this.values.set(key, value)
     try {
       await this.mutateStorage([[key, value]], () => this.area.set({ [key]: value }))
-      this.lastPersistedValues.set(key, value)
+      if (this.keyVersions.get(key) === version) this.lastPersistedValues.set(key, value)
     }
     catch (error) {
       if (this.keyVersions.get(key) === version) {
@@ -275,6 +348,27 @@ export class ChromeStorageAdapter implements StorageAdapter {
     return scopedKey ? this.values.get(scopedKey) ?? null : null
   }
 
+  async getFreshItem(key: string) {
+    const scopedKey = this.scopedKey(key)
+    if (!scopedKey) throw new Error('Storage is not ready.')
+    const version = this.keyVersions.get(scopedKey)
+    const serverVersion = this.keyVersions.get(SERVER_ORIGIN_KEY)
+    await this.writeQueue
+    const stored = await this.area.get(key === 'AUTH_TOKEN' ? [scopedKey, SERVER_ORIGIN_KEY] : scopedKey)
+    if (key === 'AUTH_TOKEN' && (configuredOrigin(stored[SERVER_ORIGIN_KEY]) !== this.origin
+      || this.keyVersions.get(SERVER_ORIGIN_KEY) !== serverVersion))
+      throw new Error('服务器已切换，取消旧页面的会话更新')
+    const raw = stored[scopedKey]
+    if (this.scopedKey(key) !== scopedKey || (this.keyVersions.get(scopedKey) !== version
+      && this.values.get(scopedKey) !== raw))
+      throw new Error('Storage changed during read.')
+    // onChanged from another tab can arrive after the Web Lock transfers.
+    // Refresh both caches so deduplication uses the actual durable value.
+    this.loading?.add(scopedKey)
+    this.replaceValue(scopedKey, raw)
+    return typeof raw === 'string' ? raw : null
+  }
+
   keys() {
     if (!this.origin)
       return []
@@ -289,8 +383,7 @@ export class ChromeStorageAdapter implements StorageAdapter {
     if (!scopedKey)
       return
     const opId = ++this.latestOpId
-    const version = (this.keyVersions.get(scopedKey) ?? 0) + 1
-    this.keyVersions.set(scopedKey, version)
+    const version = this.markChanged(scopedKey)
     this.values.set(scopedKey, value)
     this.enqueue(opId, async () => {
       try {
@@ -319,8 +412,7 @@ export class ChromeStorageAdapter implements StorageAdapter {
     if (!scopedKey)
       return
     const opId = ++this.latestOpId
-    const version = (this.keyVersions.get(scopedKey) ?? 0) + 1
-    this.keyVersions.set(scopedKey, version)
+    const version = this.markChanged(scopedKey)
     this.values.delete(scopedKey)
     this.enqueue(opId, async () => {
       try {
@@ -347,9 +439,7 @@ export class ChromeStorageAdapter implements StorageAdapter {
     for (const key of this.values.keys()) {
       if (key.startsWith(prefix)) {
         targetKeys.push(key)
-        const version = (this.keyVersions.get(key) ?? 0) + 1
-        this.keyVersions.set(key, version)
-        affectedVersions.set(key, version)
+        affectedVersions.set(key, this.markChanged(key))
         this.values.delete(key)
       }
     }
@@ -450,36 +540,30 @@ async function validateServer(origin: string) {
 export function createExtensionRuntime(): RuntimeAdapter {
   const chromeApi = getChromeApi()
   const storage = new ChromeStorageAdapter(chromeApi.storage.local, chromeApi.storage.onChanged)
-  let serverOrigin: string | null = null
 
   return {
     kind: 'extension',
     storage,
+    renewSession(request) {
+      return new Promise((resolve) => {
+        chromeApi.runtime.sendMessage({ type: 'panel-next-renew-session', ...request }, (reply) => {
+          resolve(chromeApi.runtime.lastError ? 'unavailable' : reply?.status ?? 'unavailable')
+        })
+      })
+    },
     async ready() {
       await storage.preload()
-      const storedOrigin = storage.readRuntimeValue(SERVER_ORIGIN_KEY)
-      if (storedOrigin) {
-        try {
-          serverOrigin = normalizeServerOrigin(storedOrigin)
-        }
-        catch {
-          serverOrigin = 'https://next.roayc.com'
-        }
-      }
-      else {
-        serverOrigin = 'https://next.roayc.com'
-      }
-      storage.setOrigin(serverOrigin)
     },
     getApiBaseUrl() {
-      const origin = serverOrigin || 'https://next.roayc.com'
+      const origin = storage.getOrigin() ?? DEFAULT_ORIGIN
       return `${origin}/api`
     },
     getServerOrigin() {
-      return serverOrigin || 'https://next.roayc.com'
+      return storage.getOrigin() ?? DEFAULT_ORIGIN
     },
     async configureServer(serverUrl) {
       const origin = normalizeServerOrigin(serverUrl)
+      const previousOrigin = storage.getOrigin()
       const origins = [`${origin}/*`]
       const hasPermission = await chromeApi.permissions.contains({ origins })
       if (!hasPermission && !await chromeApi.permissions.request({ origins }))
@@ -487,7 +571,8 @@ export function createExtensionRuntime(): RuntimeAdapter {
 
       try {
         await validateServer(origin)
-        await storage.writeRuntimeValue(SERVER_ORIGIN_KEY, origin)
+        if (previousOrigin !== origin) await storage.preload(origin)
+        else await storage.writeRuntimeValue(SERVER_ORIGIN_KEY, origin)
       }
       catch (error) {
         if (!hasPermission) {
@@ -502,9 +587,6 @@ export function createExtensionRuntime(): RuntimeAdapter {
         throw error
       }
 
-      const previousOrigin = serverOrigin
-      serverOrigin = origin
-      storage.setOrigin(origin)
       if (previousOrigin && previousOrigin !== origin) {
         try {
           await chromeApi.permissions.remove({ origins: [`${previousOrigin}/*`] })
@@ -516,15 +598,16 @@ export function createExtensionRuntime(): RuntimeAdapter {
       return origin
     },
     resolveUrl(url) {
+      const serverOrigin = storage.getOrigin()
       if (!url || !serverOrigin || !url.startsWith('/'))
         return url
       return new URL(url, serverOrigin).href
     },
     resolveNavigationUrl(url) {
-      return resolveHttpUrl(url, serverOrigin ?? window.location.href)
+      return resolveHttpUrl(url, storage.getOrigin() ?? window.location.href)
     },
     openUrl(url, mode) {
-      const target = resolveHttpUrl(url, serverOrigin ?? window.location.href)
+      const target = resolveHttpUrl(url, storage.getOrigin() ?? window.location.href)
       if (mode === 'current') {
         window.location.assign(target)
         return

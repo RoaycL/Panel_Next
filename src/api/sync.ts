@@ -1,8 +1,12 @@
 import { get } from '@/utils/request'
+import type { Response } from '@/utils/request'
 
-export function getBootstrap() {
-  return get<Sync.BootstrapResponse>({
+export function getBootstrap(): Promise<Response<Sync.BootstrapResponse>>
+export function getBootstrap(ifRevision: Sync.Revision | undefined): Promise<Response<Sync.BootstrapResponse | Sync.BootstrapUnchanged>>
+export function getBootstrap(ifRevision?: Sync.Revision) {
+  return get<Sync.BootstrapResponse | Sync.BootstrapUnchanged>({
     url: '/v1/sync/bootstrap',
+    data: ifRevision === undefined ? undefined : { ifRevision },
     headers: { 'X-Panel-API-Version': '1' },
     silentNetworkError: true,
   })

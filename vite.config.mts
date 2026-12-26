@@ -1,11 +1,31 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import process from 'node:process'
+import { gzipSync } from 'node:zlib'
 import type { PluginOption } from 'vite'
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
-import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
+
+// Static repository assets only. Both entry points can paint <use> icons
+// before JS mounts, without a runtime registry or injected script.
+function localIcons(): PluginOption {
+  const dir = path.resolve('src/assets/svg-icons')
+  return {
+    name: 'panel-local-icons',
+    transformIndexHtml() {
+      const symbols = fs.readdirSync(dir).filter(name => name.endsWith('.svg')).sort().map((name) => {
+        const svg = fs.readFileSync(path.join(dir, name), 'utf8').trim()
+        const root = /^<svg\b([^>]*)>([\s\S]*)<\/svg>$/.exec(svg)
+        if (!root || !/\bviewBox=/.test(root[1]) || !/^[\w.-]+\.svg$/.test(name))
+          throw new Error(`Invalid local SVG or missing viewBox in ${name}`)
+        const attrs = root[1].replace(/\s(?:width|height|xmlns)="[^"]*"/g, '')
+        return `<symbol id="${name.slice(0, -4)}"${attrs}>${root[2].replaceAll('stroke="#888888"', 'stroke="currentColor"')}</symbol>`
+      })
+      return [{ tag: 'svg', attrs: { width: '0', height: '0', 'aria-hidden': 'true', style: 'position:absolute' }, children: symbols.join(''), injectTo: 'body-prepend' }]
+    },
+  }
+}
 
 function extensionManifestPlugin(): PluginOption {
   return {
@@ -17,7 +37,7 @@ function extensionManifestPlugin(): PluginOption {
       const manifest = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'extension/manifest.json'), 'utf8'))
       manifest.version = version
       manifest.version_name = `${version} ${versionPolicy.label}`
-      for (const fileName of ['service-worker.js', 'update-check.mjs', 'boot-wallpaper.js']) {
+      for (const fileName of ['service-worker.js', 'update-check.mjs', 'session-renewal.mjs', 'boot-wallpaper.js']) {
         this.emitFile({ type: 'asset', fileName, source: fs.readFileSync(path.resolve(process.cwd(), 'extension', fileName), 'utf8') })
       }
       this.emitFile({
@@ -25,6 +45,29 @@ function extensionManifestPlugin(): PluginOption {
         fileName: 'manifest.json',
         source: `${JSON.stringify(manifest, null, 2)}\n`,
       })
+    },
+  }
+}
+
+// Only Web is served over HTTP. Keep compressed variants out of the extension.
+function precompressWebAssets(): PluginOption {
+  return {
+    name: 'panel-next-web-gzip',
+    apply: 'build',
+    enforce: 'post',
+    // Vite finishes rewriting preload references after generateBundle.
+    writeBundle({ dir }, bundle) {
+      if (!dir)
+        return
+      for (const entry of Object.values(bundle)) {
+        if (!/^assets\/.+\.(?:js|css)$/.test(entry.fileName))
+          continue
+        const file = path.join(dir, entry.fileName)
+        const source = fs.readFileSync(file)
+        const compressed = gzipSync(source)
+        if (compressed.length < source.length)
+          fs.writeFileSync(`${file}.gz`, compressed)
+      }
     },
   }
 }
@@ -43,11 +86,8 @@ function setupPlugins(env: ImportMetaEnv, extension: boolean): PluginOption[] {
         ],
       },
     }),
-    createSvgIconsPlugin({
-      iconDirs: [path.resolve(process.cwd(), 'src/assets/svg-icons')],
-      symbolId: '[name]',
-    }),
-    extension && extensionManifestPlugin(),
+    localIcons(),
+    extension ? extensionManifestPlugin() : precompressWebAssets(),
   ]
 }
 

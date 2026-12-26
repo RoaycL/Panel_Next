@@ -1,73 +1,35 @@
-import { deCrypto, enCrypto } from '../crypto'
 import { getRuntime } from '@/runtime'
 
-interface StorageData<T = any> {
-  data: T
-  expire: number | null
-}
+/** Keep the on-disk envelope and honor expiration on legacy records. */
+export const persistentStorage = {
+  set<T>(key: string, data: T) {
+    if (data === undefined || typeof data === 'function' || typeof data === 'symbol')
+      throw new TypeError('Storage requires JSON data. Use remove(key) to delete a record.')
+    getRuntime().storage.setItem(key, JSON.stringify({ data, expire: null }))
+  },
 
-export function createLocalStorage(options?: { expire?: number | null; crypto?: boolean }) {
-  const DEFAULT_CACHE_TIME = 60 * 60 * 24 * 7
-
-  const { expire, crypto } = Object.assign(
-    {
-      expire: DEFAULT_CACHE_TIME,
-      crypto: true,
-    },
-    options,
-  )
-
-  function set<T = any>(key: string, data: T) {
-    const storageData: StorageData<T> = {
-      data,
-      expire: expire !== null ? new Date().getTime() + expire * 1000 : null,
+  get<T = unknown>(key: string): T | null {
+    const storage = getRuntime().storage
+    const raw = storage.getItem(key)
+    if (raw === null) return null
+    let value
+    try {
+      value = JSON.parse(raw)
     }
-
-    const json = crypto ? enCrypto(storageData) : JSON.stringify(storageData)
-    getRuntime().storage.setItem(key, json)
-  }
-
-  function get<T = unknown>(key: string): T | null {
-    const json = getRuntime().storage.getItem(key)
-    if (json) {
-      let storageData: StorageData | null = null
-
-      try {
-        storageData = crypto ? deCrypto(json) : JSON.parse(json)
-      }
-      catch {
-        // Prevent failure
-      }
-
-      if (storageData) {
-        const { data, expire } = storageData
-        if (expire === null || expire >= Date.now())
-          return data as T
-      }
-
-      remove(key)
+    catch {
+      console.warn('[storage.read] invalid JSON, record preserved', { key })
       return null
     }
+    if (!value || !Object.hasOwn(value, 'data') || (value.expire !== null && !Number.isFinite(value.expire))) {
+      console.warn('[storage.read] invalid envelope, record preserved', { key })
+      return null
+    }
+    if (value.expire === null || value.expire >= Date.now()) return value.data as T
+    storage.removeItem(key)
     return null
-  }
+  },
 
-  function remove(key: string) {
+  remove(key: string) {
     getRuntime().storage.removeItem(key)
-  }
-
-  function clear() {
-    getRuntime().storage.clear()
-  }
-
-  return {
-    set,
-    get,
-    remove,
-    clear,
-  }
+  },
 }
-
-export const expiringStorage = createLocalStorage()
-
-/** Persistent JSON storage backed by the active Runtime StorageAdapter. */
-export const persistentStorage = createLocalStorage({ expire: null, crypto: false })

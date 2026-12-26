@@ -233,6 +233,31 @@ const pageScopedPreferences = readExtensionWidgets()
 assert.equal(pageScopedPreferences.pageLayouts['7:1'].contentLayout.widgets[0].id, 'page.clock')
 assert.deepEqual(pageScopedPreferences.pageLayouts['7:1'].itemOrder, ['widget:page.clock', 'bookmark:101'])
 
+
+// Per-owner limits prevent a busy account from hiding another account's data.
+{
+  const many = (count, value) => Object.fromEntries([
+    ...Array.from({ length: count }, (_, i) => [`7:${i + 1}`, value]),
+    ['8:1', value], ['guest:1', value],
+  ])
+  const bounded = readExtensionWidgets(JSON.stringify({
+    pageLayouts: many(101, pageScopedPreferences.pageLayouts['7:1']),
+    bookmarkLayouts: many(501, { columns: 2, rows: 2 }),
+  }))
+  for (const [layouts, limit] of [[bounded.pageLayouts, 100], [bounded.bookmarkLayouts, 500]]) {
+    assert.equal(Object.keys(layouts).length, limit + 2)
+    assert.ok(layouts['8:1'] && layouts['guest:1'])
+  }
+  const active = readExtensionWidgets()
+  const stale = readExtensionWidgets()
+  active.bookmarkLayouts['8:2'] = { columns: 2, rows: 2 }
+  await saveExtensionWidgets(active, [], ['8:2'])
+  delete stale.bookmarkLayouts['7:101']
+  await saveExtensionWidgets(stale, [], ['7:101'])
+  assert.deepEqual(readExtensionWidgets().bookmarkLayouts, { '8:2': { columns: 2, rows: 2 } })
+  await saveExtensionWidgets(pageScopedPreferences)
+}
+
 // Two tabs editing different pages must merge page layouts instead of replacing
 // the other tab's newer page with a stale full-preferences snapshot.
 const multiPageBase = structuredClone(pageScopedPreferences)
@@ -495,10 +520,10 @@ assert.deepEqual(readExtensionWidgets().pendingWidgetCleanupIds, ['new.cleanup']
 await updateExtensionWidgets(current => ({ ...current, ...initialPrefs, pendingWidgetCleanupIds: [] }))
 
 // Simulate widget private storage in storage maps
-memoryMap.set('PANEL_NEXT_WIDGET_V1.7:clock.1:9:user_pref', JSON.stringify({ format: '24h' }))
-durableMap.set('PANEL_NEXT_WIDGET_V1.7:clock.1:9:user_pref', JSON.stringify({ format: '24h' }))
-memoryMap.set('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data', JSON.stringify({ text: 'Important Note' }))
-durableMap.set('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data', JSON.stringify({ text: 'Important Note' }))
+memoryMap.set('PANEL_NEXT_WIDGET_V2.guest:7:clock.1:9:user_pref', JSON.stringify({ format: '24h' }))
+durableMap.set('PANEL_NEXT_WIDGET_V2.guest:7:clock.1:9:user_pref', JSON.stringify({ format: '24h' }))
+memoryMap.set('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data', JSON.stringify({ text: 'Important Note' }))
+durableMap.set('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data', JSON.stringify({ text: 'Important Note' }))
 
 // Scenario A: Stage 1 layout save FAILS -> UI restored, private storage unchanged
 {
@@ -511,8 +536,8 @@ durableMap.set('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data', JSON.stringify({ te
   assert.equal(result.success, false)
   assert.equal(result.stage, 'layout')
   assert.equal(result.updatedInstances.length, 2) // UI restored
-  assert.equal(durableMap.has('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data'), true)
-  assert.equal(memoryMap.has('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data'), true)
+  assert.equal(durableMap.has('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data'), true)
+  assert.equal(memoryMap.has('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data'), true)
 }
 
 // Scenario B: Stage 1 layout save SUCCEEDS, Stage 2 storage cleanup SUCCEEDS
@@ -528,8 +553,8 @@ durableMap.set('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data', JSON.stringify({ te
   assert.equal(result.updatedInstances[0].id, 'clock.1')
 
   // Storage for notes.2 is cleaned up; clock.1 is preserved
-  assert.equal(durableMap.has('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data'), false)
-  assert.equal(durableMap.has('PANEL_NEXT_WIDGET_V1.7:clock.1:9:user_pref'), true)
+  assert.equal(durableMap.has('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data'), false)
+  assert.equal(durableMap.has('PANEL_NEXT_WIDGET_V2.guest:7:clock.1:9:user_pref'), true)
 
   // pendingWidgetCleanupIds is empty
   const currentPrefs = readExtensionWidgets()
@@ -540,14 +565,14 @@ durableMap.set('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data', JSON.stringify({ te
 {
   // Reset initial state with widget1 and widget2
   await saveExtensionWidgets(initialPrefs)
-  memoryMap.set('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data', JSON.stringify({ text: 'To be deleted' }))
-  durableMap.set('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data', JSON.stringify({ text: 'To be deleted' }))
+  memoryMap.set('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data', JSON.stringify({ text: 'To be deleted' }))
+  durableMap.set('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data', JSON.stringify({ text: 'To be deleted' }))
 
   // Mock clearWidgetStorage to fail during Stage 2
   const originalFlush = mockRuntime.storage.flush
   mockRuntime.storage.flush = async () => {
     // History adds its own flushes; identify Stage 2 by the removed private key.
-    if (!memoryMap.has('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data'))
+    if (!memoryMap.has('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data'))
       throw new Error('IO Error during clearWidgetStorage flush')
     durableMap.clear()
     for (const [k, v] of memoryMap.entries()) durableMap.set(k, v)
@@ -570,14 +595,14 @@ durableMap.set('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data', JSON.stringify({ te
   const savedPrefs = JSON.parse(durableMap.get(EXTENSION_WIDGETS_KEY))
   assert.equal(savedPrefs.contentLayout.widgets.length, 1)
   // notes.2 was enqueued in pendingWidgetCleanupIds!
-  assert.deepEqual(savedPrefs.pendingWidgetCleanupIds, ['notes.2'])
+  assert.deepEqual(savedPrefs.pendingWidgetCleanupIds, ['guest:notes.2'])
 
   // Simulation: Reboot/Startup or Online event triggers processPendingWidgetCleanups()
   const cleanedCount = await processPendingWidgetCleanups()
   assert.equal(cleanedCount, 1)
 
   // Private storage for notes.2 is now removed
-  assert.equal(memoryMap.has('PANEL_NEXT_WIDGET_V1.7:notes.2:9:note_data'), false)
+  assert.equal(memoryMap.has('PANEL_NEXT_WIDGET_V2.guest:7:notes.2:9:note_data'), false)
   // pendingWidgetCleanupIds is now cleared!
   const updatedPrefs = readExtensionWidgets()
   assert.deepEqual(updatedPrefs.pendingWidgetCleanupIds, [])
@@ -646,4 +671,67 @@ console.log('--- Running Local Layout History & Restore Tests ---')
   assert.equal(durableMap.get(EXTENSION_WIDGETS_KEY), originalWidgets)
 }
 console.log('Passed Local Layout History & Restore Tests.')
+// Separate page and control edits from two stale views must be merged.
+const firstTab = readExtensionWidgets()
+const secondTab = structuredClone(firstTab)
+const toggled = !firstTab.clock
+await saveExtensionWidgets({ ...firstTab, clock: toggled }, [], [], ['clock'])
+const density = secondTab.sidebarDensity === 'compact' ? 'comfortable' : 'compact'
+await saveExtensionWidgets({ ...secondTab, sidebarDensity: density }, [], [], ['sidebarDensity'])
+await saveExtensionWidgets(firstTab, ['9:alpha'], [], [])
+assert.equal(readExtensionWidgets().clock, toggled)
+assert.equal(readExtensionWidgets().sidebarDensity, density)
+
+// Freeze V1 ownership before guest adoption. Copy known content and drafts,
+// retain ambiguous originals even when a later layout drops the duplicate.
+memoryMap.clear()
+durableMap.clear()
+const layout = (...ids) => ({ schemaVersion: 1, widgets: ids.map(id => ({ ...widget2, id })) })
+const ownerPage = (...ids) => ({ contentLayout: layout(...ids), itemOrder: [] })
+const legacy = {
+  ...prefsA, contentLayout: layout('strip', 'duplicate'),
+  pageLayouts: {
+    '7:1': ownerPage('private', 'duplicate', 'shared', 'restored', 'stale'),
+    '8:1': ownerPage('shared'),
+    'guest:2': ownerPage('guest'),
+  },
+  pendingWidgetCleanupIds: ['stale', '7:restored'],
+}
+const v1 = (id, name = 'content') => `PANEL_NEXT_WIDGET_V1.${id.length}:${id}:${name.length}:${name}`
+const v2 = (owner, id, name) => v1(id, name).replace('V1.', `V2.${owner}:`)
+memoryMap.set(EXTENSION_WIDGETS_KEY, JSON.stringify(legacy))
+for (const id of ['private', 'duplicate', 'shared', 'strip', 'restored', 'guest', 'stale'])
+  memoryMap.set(v1(id), JSON.stringify(id))
+memoryMap.set(v1('private', 'content.drafts'), '"draft"')
+await mockRuntime.storage.flush()
+flushShouldFail = true
+await assert.rejects(mod.migrateWidgetStorage(EXTENSION_WIDGETS_KEY), /Disk IO/)
+assert.equal(durableMap.get(v1('private')), '"private"')
+flushShouldFail = false
+await mod.migrateWidgetStorage(EXTENSION_WIDGETS_KEY)
+assert.equal(durableMap.get(v2('7', 'private')), '"private"')
+assert.equal(durableMap.has(v1('private')), false)
+assert.equal(durableMap.get(v2('7', 'private', 'content.drafts')), '"draft"')
+assert.equal(durableMap.get(v2('guest', 'guest')), '"guest"')
+await processPendingWidgetCleanups()
+assert.equal(durableMap.get(v2('7', 'restored')), '"restored"')
+assert.deepEqual(readExtensionWidgets().pendingWidgetCleanupIds, [])
+await updateExtensionWidgets(current => ({
+  ...current, contentLayout: layout(), pageLayouts: { 'guest:1': ownerPage('duplicate', 'shared', 'strip') },
+}))
+await mod.migrateWidgetStorage(EXTENSION_WIDGETS_KEY)
+for (const id of ['duplicate', 'shared', 'strip', 'stale']) {
+  assert.equal(durableMap.get(v1(id)), JSON.stringify(id))
+  for (const owner of ['7', '8', 'guest']) assert.equal(durableMap.has(v2(owner, id)), false)
+}
+memoryMap.set(v2('guest', 'duplicate'), '"guest draft"')
+memoryMap.set(v2('7', 'duplicate'), '"account draft"')
+await mockRuntime.storage.flush()
+const active = readExtensionWidgets()
+const removed = await removeExtensionWidgetFlow(active.pageLayouts['guest:1'].contentLayout.widgets, 'duplicate', [], active, 'guest:1')
+assert.equal(removed.stage, 'done')
+assert.equal(durableMap.has(v2('guest', 'duplicate')), false)
+assert.equal(durableMap.get(v2('7', 'duplicate')), '"account draft"')
+assert.equal(durableMap.get(v1('duplicate')), '"duplicate"')
+console.log('Independent control saves, scoped migration, cleanup and ambiguous legacy retention passed.')
 console.log('✅ ALL Extension Persistence Unit Tests Passed!')

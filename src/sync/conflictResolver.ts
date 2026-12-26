@@ -86,6 +86,11 @@ const isRemoteAhead = (remoteRevision: Sync.Revision, baseRevision: Sync.Revisio
   }
 }
 
+export function deleteTargets(mutation: OfflineMutation): number[] {
+  const ids = Array.isArray(mutation.payload?.ids) ? mutation.payload.ids : [mutation.resourceId]
+  return ids.map(Number)
+}
+
 /**
  * OFFLINE-02: 针对各类操作进行细粒度冲突语义判定
  */
@@ -100,20 +105,31 @@ export function evaluateConflict(
     return null
   }
 
-  // 2. 删除操作 (item.delete, group.delete)
-  if (mutation.action === 'item.delete') {
-    const targetId = Number(mutation.resourceId || (mutation.payload as any)?.ids?.[0])
-    const remoteItemExists = remoteData.panel.groups.some(g => g.items.some(it => it.id === targetId))
-    // 如果远程已经不存在该项，幂等视为已删除，无冲突
-    if (!remoteItemExists) return null
-    return null
-  }
-
-  if (mutation.action === 'group.delete') {
-    const targetId = Number(mutation.resourceId || (mutation.payload as any)?.ids?.[0])
-    const remoteGroupExists = remoteData.panel.groups.some(g => g.id === targetId)
-    if (!remoteGroupExists) return null
-    return null
+  // Delete only the version the user saw. A child can change without
+  // changing its parent group's own revision. Check every id in a batch.
+  if (mutation.action === 'item.delete' || mutation.action === 'group.delete') {
+    const ids = new Set(deleteTargets(mutation))
+    const changed = (entry: { revision: Sync.Revision }) =>
+      mutation.baseRevision === null || isRemoteAhead(entry.revision, mutation.baseRevision)
+    const targets = mutation.action === 'group.delete'
+      ? remoteData.panel.groups.filter(group => ids.has(group.id))
+      : remoteData.panel.groups.flatMap(group => group.items.filter(item => ids.has(item.id)))
+    const conflicts = targets.filter(entry => changed(entry) || ('items' in entry && entry.items.some(changed)))
+    if (!conflicts.length)
+      return null
+    const title = targets.map(entry => entry.title).join('、')
+    const description = mutation.action === 'group.delete' ? '删除分组及其中所有书签' : '删除书签'
+    return {
+      idempotencyKey: mutation.idempotencyKey,
+      action: mutation.action,
+      resourceType: mutation.resourceType,
+      resourceId: conflicts[0].id,
+      resourceName: title,
+      localVersion: { timestamp: mutation.createdAt, baseRevision: mutation.baseRevision, data: { title, description } },
+      remoteVersion: { revision: remoteData.revision, data: conflicts[0] },
+      diffFields: [description],
+      reason: '删除目标或分组内的书签已更新，请确认是否继续删除',
+    }
   }
 
   // 3. 排序操作 (item.sort, group.sort)

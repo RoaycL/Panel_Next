@@ -32,9 +32,9 @@ assert(manifest.chrome_url_overrides?.newtab === 'newtab.html', 'newtab override
 assert(manifest.permissions?.includes('storage'), 'extension must declare the storage permission')
 assert(manifest.permissions?.includes('alarms'), 'extension update polling requires alarms')
 assert(manifest.host_permissions?.includes('https://api.github.com/*'), 'update polling requires GitHub API access')
-assert(manifest.background?.service_worker === 'service-worker.js' && manifest.background?.type === 'module', 'update checks require a module service worker')
-for (const file of ['service-worker.js', 'update-check.mjs'])
-  assert(fs.existsSync(path.join(root, file)), `update worker file missing: ${file}`)
+assert(manifest.background?.service_worker === 'service-worker.js' && manifest.background?.type === 'module', 'extension requires a module service worker')
+for (const file of ['service-worker.js', 'update-check.mjs', 'session-renewal.mjs'])
+  assert(fs.existsSync(path.join(root, file)), `extension worker file missing: ${file}`)
 assert(fs.existsSync(path.join(root, 'boot-wallpaper.js')), 'startup wallpaper script missing: boot-wallpaper.js')
 assert(manifest.optional_host_permissions?.includes('https://*/*'), 'extension must declare optional HTTPS host access')
 assert(manifest.optional_host_permissions?.includes('http://*/*'), 'extension must declare optional HTTP host access')
@@ -44,6 +44,12 @@ for (const iconPath of Object.values(manifest.icons ?? {}))
   assert(fs.existsSync(path.join(root, iconPath)), `extension icon is missing: ${iconPath}`)
 
 const html = fs.readFileSync(newtabPath, 'utf8')
+const iconIds = new Set(Array.from(html.matchAll(/<symbol id="([^"]+)"/g), match => match[1]))
+for (const name of fs.readdirSync('src/assets/svg-icons')) {
+  if (name.endsWith('.svg')) assert(iconIds.has(name.slice(0, -4)), `Missing local icon in the new tab: ${name}`)
+}
+assert(/<script\s+src="\.\/boot-wallpaper\.js"><\/script>/.test(html.split('</head>')[0]), 'startup wallpaper must run synchronously in the document head')
+assert(!/assets\/WidgetSettingsModal-[^"]+\.(?:css|js)"/.test(html), 'widget settings must stay out of new-tab preloads')
 assert(!/<script[^>]+src=["']https?:\/\//i.test(html), 'remote scripts are not allowed in the extension')
 
 for (const file of filesUnder(root)) {

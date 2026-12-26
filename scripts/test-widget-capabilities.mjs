@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import fs from 'node:fs'
 import ts from 'typescript'
-import { createSSRApp, defineComponent, h, inject, provide } from 'vue'
+import { createSSRApp, defineComponent, h, inject, provide, ref } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 
 function cleanImports(src) {
@@ -15,6 +15,7 @@ const contextSource = cleanImports(fs.readFileSync(new URL('../src/widgets/conte
 
 // Mock runtime storage and navigator APIs
 const mockStorageMap = new Map()
+const storageListeners = new Set()
 const mockOpenUrlCalls = []
 const mockClipboardWriteCalls = []
 const mockGeolocationCalls = []
@@ -26,6 +27,10 @@ const mockRuntime = {
     setItem: (key, val) => { mockStorageMap.set(key, String(val)) },
     removeItem: (key) => { mockStorageMap.delete(key) },
     keys: () => Array.from(mockStorageMap.keys()),
+    subscribe(listener) {
+      storageListeners.add(listener)
+      return () => storageListeners.delete(listener)
+    },
     flush: async () => {},
   },
   openUrl: (url, mode) => {
@@ -118,6 +123,8 @@ const mod = await import(`data:text/javascript;base64,${encoded}`)
 
 const {
   WIDGET_CONTEXT_KEY,
+  WEB_WIDGET_VISITOR,
+  clearWidgetStorage,
   WidgetPermissionError,
   hasContextCapability,
   assertContextCapability,
@@ -236,6 +243,79 @@ const appUnauth = createSSRApp({
 await renderToString(appUnauth)
 assert.equal(unauthError instanceof WidgetPermissionError, true)
 assert.equal(unauthError.capability, 'geolocation')
+
+// A signed-in account and its public page can use the very same widget ID.
+// The host remounts the stack on a viewer change. Pending writes from old
+// instances must still use the namespace captured at mount.
+const dashboardSource = fs.readFileSync(new URL('../src/views/extension/index.vue', import.meta.url), 'utf8')
+assert.match(dashboardSource, /provide\(WEB_WIDGET_VISITOR, widgetVisitor\)/)
+assert.match(dashboardSource, /provide\(WIDGET_STORAGE_OWNER, layoutOwner\)/)
+assert.match(dashboardSource, /<VueDraggable[^>]*:key="`\$\{widgetVisitor\}:\$\{layoutOwner\}`"[^>]*v-model="activeCanvasItems"/)
+assert.match(dashboardSource, /isWebRuntime && \(!authStore\.token \|\| authStore\.visitMode !== VisitMode\.VISIT_MODE_LOGIN\)/)
+
+const visitor = ref('')
+async function mountStorage(context = authorizedContext, requestedId) {
+  let api
+  const consumer = defineComponent({
+    setup() {
+      api = useWidgetStorage(requestedId)
+      return () => null
+    },
+  })
+  const app = createSSRApp({
+    setup() {
+      provide(WIDGET_CONTEXT_KEY, context)
+      provide(WEB_WIDGET_VISITOR, visitor)
+      return () => h(consumer)
+    },
+  })
+  app.config.warnHandler = () => {}
+  await renderToString(app)
+  return api
+}
+
+const owner = await mountStorage()
+assert.deepEqual(owner.read('setting_key'), { theme: 'dark' })
+const originalKey = 'PANEL_NEXT_WIDGET_V2.local:7:clock-1:11:setting_key'
+assert.ok(mockStorageMap.has(originalKey))
+visitor.value = '42'
+const guest = await mountStorage()
+assert.equal(guest.read('setting_key'), null)
+assert.equal(await guest.write('setting_key', 'guest choice'), true)
+assert.equal((await mountStorage()).read('setting_key'), 'guest choice')
+assert.deepEqual(owner.read('setting_key'), { theme: 'dark' })
+await assert.rejects(mountStorage(emptyContext), WidgetPermissionError)
+await assert.rejects(mountStorage(authorizedContext, 'other'), WidgetPermissionError)
+
+let notifications = 0
+const unsubscribe = guest.subscribe('setting_key', () => notifications++)
+const change = key => storageListeners.forEach(listener => listener({ key, scope: 'data' }))
+change(originalKey)
+assert.equal(notifications, 0)
+change([...mockStorageMap.keys()].find(key => key !== originalKey))
+assert.equal(notifications, 1)
+unsubscribe()
+assert.equal(storageListeners.size, 0)
+
+visitor.value = '84'
+const anotherGuest = await mountStorage()
+assert.equal(anotherGuest.read('setting_key'), null)
+await anotherGuest.write('setting_key', 'other page')
+visitor.value = ''
+await guest.write('setting_key', 'delayed guest save')
+assert.deepEqual((await mountStorage()).read('setting_key'), { theme: 'dark' })
+visitor.value = '42'
+assert.equal((await mountStorage()).read('setting_key'), 'delayed guest save')
+await guest.remove('setting_key')
+assert.equal(guest.read('setting_key'), null)
+assert.equal(anotherGuest.read('setting_key'), 'other page')
+mockRuntime.kind = 'extension'
+const extension = await mountStorage({ ...authorizedContext, surface: 'extension' })
+assert.deepEqual(extension.read('setting_key'), { theme: 'dark' })
+mockRuntime.kind = 'web'
+await clearWidgetStorage(authorizedContext.instanceId)
+assert.equal(owner.read('setting_key'), null)
+assert.equal(anotherGuest.read('setting_key'), 'other page')
 
 console.log('Passed Real Vue Provider & WidgetHost Lifecycle Tests.')
 console.log('✅ ALL Widget Capabilities Unit Tests Passed!')

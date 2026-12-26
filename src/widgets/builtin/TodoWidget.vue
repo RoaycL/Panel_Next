@@ -17,30 +17,34 @@ function isTodoList(value: unknown): value is TodoItem[] {
 }
 
 const { t } = useI18n()
-const { value: items, status, saveNow } = useStoredWidgetValue<TodoItem[]>('items', [], isTodoList)
+const { value: items, status, change, saveNow } = useStoredWidgetValue<TodoItem[]>('items', [], isTodoList)
 const draft = ref('')
 const remaining = computed(() => items.value.filter(item => !item.done).length)
 const activeItems = computed(() => items.value.filter(item => !item.done))
 const doneItems = computed(() => items.value.filter(item => item.done))
 const showDone = ref(true)
 
-function addItem() {
+const adding = ref(false)
+async function addItem() {
   const text = draft.value.trim()
-  if (!text || items.value.length >= 30)
-    return
+  if (adding.value || !text || items.value.length >= 30) return
   const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
-  items.value = [...items.value, { id, text, done: false }]
-  draft.value = ''
-  void saveNow()
+  adding.value = true
+  change(list => [...list, { id, text, done: false }])
+  await saveNow()
+  if (items.value.some(item => item.id === id) && draft.value.trim() === text) draft.value = ''
+  adding.value = false
 }
 
 function toggleItem(id: string) {
-  items.value = items.value.map(item => item.id === id ? { ...item, done: !item.done } : item)
+  // Two tabs checking the same item both intend "done", not a double toggle.
+  const done = !items.value.find(item => item.id === id)?.done
+  change(list => list.map(item => item.id === id ? { ...item, done } : item))
   void saveNow()
 }
 
 function removeItem(id: string) {
-  items.value = items.value.filter(item => item.id !== id)
+  change(list => list.filter(item => item.id !== id))
   void saveNow()
 }
 </script>

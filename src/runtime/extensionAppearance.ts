@@ -1,7 +1,8 @@
 import { getRuntime } from '@/runtime'
-import { WIDGET_ID_PATTERN, serializeWidgetLayout } from '@/widgets'
-import type { WidgetInstance, WidgetLayout } from '@/widgets'
-import { clearWidgetStorage } from '@/widgets/context'
+import { WIDGET_ID_PATTERN } from '@/widgets/constants'
+import { serializeWidgetLayout } from '@/widgets/registry'
+import type { WidgetInstance, WidgetLayout } from '@/widgets/types'
+import { clearWidgetStorage, withWidgetLayoutLock } from '@/widgets/context'
 import { recordExtensionLayoutHistory } from './extensionHistory'
 import type { ExtensionLayoutSnapshot } from './extensionHistory'
 import { notifySettingsChanged } from './settingsEvents'
@@ -9,6 +10,10 @@ import { notifySettingsChanged } from './settingsEvents'
 export const EXTENSION_APPEARANCE_KEY = 'PANEL_NEXT_EXTENSION_APPEARANCE_V1'
 export const EXTENSION_WIDGETS_KEY = 'PANEL_NEXT_EXTENSION_WIDGETS_V1'
 const MAX_PENDING_WIDGET_CLEANUPS = 100
+const OWNER_PATTERN = /^(guest|[1-9]\d*):(.+)$/
+function validCleanupMarker(marker: unknown): marker is string {
+  return typeof marker === 'string' && WIDGET_ID_PATTERN.test(OWNER_PATTERN.exec(marker)?.[2] ?? marker)
+}
 
 export interface ExtensionWidgetPreferences {
   clock: boolean
@@ -161,6 +166,19 @@ export function saveExtensionAppearance(config: Panel.panelConfig): Promise<bool
   })
 }
 
+// Layouts share a local record across logins. A full guest partition must not
+// displace a different account when reading that record.
+function withinLayoutLimit(limit: number) {
+  const counts = new Map<string, number>()
+  return ([key]: [string, unknown]) => {
+    const owner = /^(guest|\d+):/.exec(key)?.[1] ?? 'legacy'
+    const count = counts.get(owner) ?? 0
+    if (count >= limit) return false
+    counts.set(owner, count + 1)
+    return true
+  }
+}
+
 /** Reads the stored preferences, or validates `raw` (e.g. a synced copy) the same way. */
 export function readExtensionWidgets(raw?: string | null): ExtensionWidgetPreferences {
   try {
@@ -173,14 +191,14 @@ export function readExtensionWidgets(raw?: string | null): ExtensionWidgetPrefer
       : { schemaVersion: 1 as const, widgets: [] }
 
     const pendingCleanups = Array.isArray(parsed.pendingWidgetCleanupIds)
-      ? Array.from(new Set(parsed.pendingWidgetCleanupIds.filter(id => typeof id === 'string' && WIDGET_ID_PATTERN.test(id)))).slice(0, MAX_PENDING_WIDGET_CLEANUPS)
+      ? Array.from(new Set(parsed.pendingWidgetCleanupIds.filter(validCleanupMarker))).slice(0, MAX_PENDING_WIDGET_CLEANUPS)
       : []
     const bookmarkLayouts = parsed.bookmarkLayouts && typeof parsed.bookmarkLayouts === 'object' && !Array.isArray(parsed.bookmarkLayouts)
       ? Object.fromEntries(Object.entries(parsed.bookmarkLayouts)
           .filter(([key, value]) => /^[\w.:-]{1,80}$/.test(key)
             && value && typeof value === 'object' && !Array.isArray(value)
             && BOOKMARK_LAYOUT_KEYS.has(`${(value as ExtensionBookmarkLayout).columns}x${(value as ExtensionBookmarkLayout).rows}`))
-          .slice(0, MAX_BOOKMARK_LAYOUTS)) as Record<string, ExtensionBookmarkLayout>
+          .filter(withinLayoutLimit(MAX_BOOKMARK_LAYOUTS))) as Record<string, ExtensionBookmarkLayout>
       : {}
     const pageLayouts = parsed.pageLayouts && typeof parsed.pageLayouts === 'object' && !Array.isArray(parsed.pageLayouts)
       ? Object.fromEntries(Object.entries(parsed.pageLayouts)
@@ -188,7 +206,7 @@ export function readExtensionWidgets(raw?: string | null): ExtensionWidgetPrefer
             && value && typeof value === 'object' && !Array.isArray(value)
             && (value as ExtensionPageLayout).contentLayout?.schemaVersion === 1
             && Array.isArray((value as ExtensionPageLayout).contentLayout?.widgets))
-          .slice(0, MAX_PAGE_LAYOUTS)
+          .filter(withinLayoutLimit(MAX_PAGE_LAYOUTS))
           .map(([key, value]) => {
             const page = value as ExtensionPageLayout
             const itemOrder = Array.isArray(page.itemOrder)
@@ -239,6 +257,8 @@ export function readExtensionWidgets(raw?: string | null): ExtensionWidgetPrefer
 export function saveExtensionWidgets(
   preferences: ExtensionWidgetPreferences,
   changedPageLayoutKeys?: readonly string[],
+  changedBookmarkKeys?: readonly string[],
+  changedPreferenceKeys?: readonly (keyof ExtensionWidgetPreferences)[],
 ): Promise<boolean> {
   const snapshot = JSON.parse(JSON.stringify(preferences)) as ExtensionWidgetPreferences
   return updateExtensionWidgets((current) => {
@@ -252,15 +272,30 @@ export function saveExtensionWidgets(
             delete layouts[key]
           return layouts
         }, { ...current.pageLayouts })
+    // A stale tab changing the clock must not replace bookmark sizes saved
+    // in another tab or by another account in the same local record.
+    const bookmarkLayouts = changedBookmarkKeys === undefined
+      ? snapshot.bookmarkLayouts
+      : { ...current.bookmarkLayouts }
+    for (const key of changedBookmarkKeys ?? []) {
+      if (snapshot.bookmarkLayouts[key]) bookmarkLayouts[key] = snapshot.bookmarkLayouts[key]
+      else delete bookmarkLayouts[key]
+    }
+    // The dashboard tracks the actual control changes. A delayed page save
+    // must not roll back another tab's newer clock or sidebar preferences.
+    const updated = changedPreferenceKeys === undefined
+      ? snapshot
+      : { ...current, ...Object.fromEntries(changedPreferenceKeys.map(key => [key, snapshot[key]])) }
     return {
-      ...snapshot,
+      ...updated,
       pageLayouts,
+      bookmarkLayouts,
       // A page-scoped save may come from a tab that still holds the retired
       // global layout. Once another tab has migrated and cleared it, never
       // resurrect that legacy source and duplicate widgets on another page.
       contentLayout: changedPageLayoutKeys !== undefined && current.contentLayout.widgets.length === 0
         ? current.contentLayout
-        : snapshot.contentLayout,
+        : updated.contentLayout,
       // Cleanup tombstones are service-owned state. View models can be stale
       // because local adapter change echoes are intentionally suppressed,
       // so a regular layout save must never replace this queue.
@@ -318,13 +353,22 @@ export function restoreExtensionLayoutSnapshot(snapshot: ExtensionLayoutSnapshot
 }
 
 export function updateExtensionWidgets(
-  updater: (current: ExtensionWidgetPreferences) => ExtensionWidgetPreferences,
+  updater: (current: ExtensionWidgetPreferences) => ExtensionWidgetPreferences | Promise<ExtensionWidgetPreferences>,
+  changedPageKey?: string,
 ): Promise<boolean> {
   // The web panel renders the same dashboard, so it keeps the same local copy.
   const runtime = getRuntime()
-  return enqueueExtensionStorageSave(async () => {
-    const previous = readExtensionWidgets()
-    const next = updater(previous)
+  const origin = runtime.getServerOrigin?.()
+  async function applyChange() {
+    if (runtime.getServerOrigin?.() !== origin)
+      throw new Error('服务器已切换，请重新加载布局')
+    // A Chrome storage event can lag behind the previous tab's write.
+    const previous = runtime.storage.getFreshItem
+      ? readExtensionWidgets(await runtime.storage.getFreshItem(EXTENSION_WIDGETS_KEY))
+      : readExtensionWidgets()
+    if (runtime.getServerOrigin?.() !== origin)
+      throw new Error('服务器已切换，请重新加载布局')
+    const next = await updater(previous)
     const serialized = JSON.stringify(next)
     const serializedBytes = new TextEncoder().encode(serialized).byteLength
     if (serializedBytes > MAX_EXTENSION_WIDGET_PREFERENCES_BYTES) {
@@ -336,18 +380,21 @@ export function updateExtensionWidgets(
 
     await recordExtensionLayoutHistory({ appearance: readExtensionAppearance(), widgets: previous }, '布局修改前', false)
 
+    if (runtime.getServerOrigin?.() !== origin)
+      throw new Error('服务器已切换，请重新加载布局')
     runtime.storage.setItem(EXTENSION_WIDGETS_KEY, serialized)
     try {
       await runtime.storage.flush?.()
       await recordExtensionLayoutHistory({ appearance: readExtensionAppearance(), widgets: next }, '布局修改')
-      notifySettingsChanged()
+      if (runtime.getServerOrigin?.() === origin) notifySettingsChanged(changedPageKey)
       return true
     }
     catch (error) {
       console.error('Failed to save extension widgets.', error)
       throw error
     }
-  })
+  }
+  return enqueueExtensionStorageSave(() => withWidgetLayoutLock(origin, applyChange))
 }
 
 export interface RemoveWidgetFlowResult {
@@ -380,18 +427,20 @@ export async function removeExtensionWidgetFlow(
   const updatedInstances = [...instances]
   const [removedInstance] = updatedInstances.splice(targetIndex, 1)
 
+  const origin = getRuntime().getServerOrigin?.()
+  const owner = pageLayoutKey ? OWNER_PATTERN.exec(pageLayoutKey)?.[1] : 'guest'
+  const marker = `${owner}:${removedInstance.id}`
+
   // 第一阶段：保存删除后的布局，同时将待清理 ID 登记入 pendingWidgetCleanupIds
   try {
+    if (!owner) throw new Error('Unknown widget owner')
     const nextLayout = serializeWidgetLayout(updatedInstances, quarantinedWidgets)
     await updateExtensionWidgets((storedPreferences) => {
-      const pending = Array.from(new Set([
-        ...(storedPreferences.pendingWidgetCleanupIds ?? []),
-        ...(currentPreferences.pendingWidgetCleanupIds ?? []),
-      ]))
-      if (!pending.includes(removedInstance.id) && pending.length >= MAX_PENDING_WIDGET_CLEANUPS)
+      const pending = [...(storedPreferences.pendingWidgetCleanupIds ?? [])]
+      if (!pending.includes(marker) && pending.length >= MAX_PENDING_WIDGET_CLEANUPS)
         throw new Error('Widget cleanup queue is full; refusing to remove layout without a durable cleanup marker.')
-      if (!pending.includes(removedInstance.id))
-        pending.push(removedInstance.id)
+      if (!pending.includes(marker))
+        pending.push(marker)
       const nextPageLayouts = pageLayoutKey
         ? {
             ...storedPreferences.pageLayouts,
@@ -403,16 +452,13 @@ export async function removeExtensionWidgetFlow(
         : currentPreferences.pageLayouts ?? storedPreferences.pageLayouts
       return {
         ...storedPreferences,
-        ...currentPreferences,
+        ...(pageLayoutKey ? {} : currentPreferences),
+        bookmarkLayouts: pageLayoutKey ? storedPreferences.bookmarkLayouts : currentPreferences.bookmarkLayouts,
         pageLayouts: nextPageLayouts,
-        contentLayout: pageLayoutKey
-          ? (storedPreferences.contentLayout.widgets.length === 0
-              ? storedPreferences.contentLayout
-              : currentPreferences.contentLayout)
-          : nextLayout,
+        contentLayout: pageLayoutKey ? storedPreferences.contentLayout : nextLayout,
         pendingWidgetCleanupIds: pending,
       }
-    })
+    }, pageLayoutKey)
   }
   catch (layoutError) {
     // 布局保存失败：恢复 UI，不清理私有存储
@@ -430,17 +476,7 @@ export async function removeExtensionWidgetFlow(
   let storageCleanupFailed = false
   let storageError: unknown = null
   try {
-    const ok = await enqueueExtensionStorageSave(() => clearWidgetStorage(removedInstance.id))
-    if (!ok) {
-      storageCleanupFailed = true
-    }
-    else {
-      // 私有存储清理成功：从持久化待清理队列中移除并静默持久化
-      await updateExtensionWidgets(current => ({
-        ...current,
-        pendingWidgetCleanupIds: (current.pendingWidgetCleanupIds ?? []).filter(id => id !== removedInstance.id),
-      })).catch(() => {})
-    }
+    await completeCleanup(marker, origin)
   }
   catch (err) {
     storageCleanupFailed = true
@@ -458,42 +494,44 @@ export async function removeExtensionWidgetFlow(
   }
 }
 
+// Re-read the layout under the same lock as a restore. If the widget was
+// restored, cancel the cleanup. Legacy ownerless markers never delete data.
+function completeCleanup(marker: string, origin?: string | null) {
+  if (getRuntime().getServerOrigin?.() !== origin)
+    throw new Error('Widget storage scope changed.')
+  return updateExtensionWidgets(async (current) => {
+    const pending = current.pendingWidgetCleanupIds ?? []
+    if (!pending.includes(marker)) return current
+    const parts = OWNER_PATTERN.exec(marker)
+    if (parts) {
+      const [, owner, id] = parts
+      const referenced = Object.entries(current.pageLayouts).some(([key, page]) =>
+        key.startsWith(`${owner}:`) && page.contentLayout.widgets.some(widget => widget.id === id))
+      if (!referenced && !await clearWidgetStorage(id, owner))
+        throw new Error('Widget cleanup failed.')
+    }
+    return { ...current, pendingWidgetCleanupIds: pending.filter(id => id !== marker) }
+  })
+}
+
 let isProcessingCleanups = false
-/**
- * 自动重试未完成的组件私有存储清理任务（在扩展启动、网络恢复或会话切换时触发）
- */
+/** Retry only the private namespace recorded by the original deletion. */
 export async function processPendingWidgetCleanups(): Promise<number> {
-  if (isProcessingCleanups)
-    return 0
+  if (isProcessingCleanups) return 0
   isProcessingCleanups = true
   try {
-    const prefs = readExtensionWidgets()
-    const pending = prefs.pendingWidgetCleanupIds ?? []
-    if (!pending.length)
-      return 0
-
-    const cleanedIds = new Set<string>()
-    let cleanedCount = 0
-    for (const id of pending) {
-      if (!WIDGET_ID_PATTERN.test(id))
-        continue
+    const origin = getRuntime().getServerOrigin?.()
+    let count = 0
+    for (const marker of readExtensionWidgets().pendingWidgetCleanupIds ?? []) {
       try {
-        const ok = await enqueueExtensionStorageSave(() => clearWidgetStorage(id))
-        if (ok)
-          cleanedIds.add(id)
+        await completeCleanup(marker, origin)
+        count++
       }
-      catch {}
+      catch (error) {
+        console.warn('Widget storage cleanup deferred.', error)
+      }
     }
-    cleanedCount = cleanedIds.size
-
-    if (cleanedCount > 0) {
-      await updateExtensionWidgets(current => ({
-        ...current,
-        // Keep tasks appended by another removal while cleanup awaited.
-        pendingWidgetCleanupIds: (current.pendingWidgetCleanupIds ?? []).filter(id => !cleanedIds.has(id)),
-      })).catch(() => {})
-    }
-    return cleanedCount
+    return count
   }
   finally {
     isProcessingCleanups = false

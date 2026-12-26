@@ -5,6 +5,8 @@ import { updatePassword } from '@/api/system/user'
 import { logout } from '@/api'
 import { t } from '@/locales'
 import { useAuthStore } from '@/store'
+import type { SessionScope } from '@/store/modules/auth/helper'
+import { finishSignOut } from '@/store/modules/auth/signOut'
 import { router } from '@/router'
 import { getRuntime } from '@/runtime'
 import { openExtensionLogin } from '@/runtime/extensionLogin'
@@ -22,14 +24,19 @@ watch(() => authStore.token, (token) => {
     passwordChangeRequired.value = false
 })
 
-function backToLogin() {
+async function backToLogin(scope: SessionScope) {
+  const failure = await finishSignOut(scope)
+  if (failure) {
+    ms.error(t(failure))
+    return false
+  }
   passwordChangeRequired.value = false
   form.value = { current: '', password: '', confirm: '' }
-  authStore.removeToken()
   if (getRuntime().kind === 'extension')
     openExtensionLogin()
   else
     router.push({ path: '/login' })
+  return true
 }
 
 async function submit() {
@@ -46,13 +53,14 @@ async function submit() {
     ms.error(t('defaultPassword.same'))
     return
   }
+  const scope = authStore.captureSession()
   loading.value = true
   try {
     const { code } = await updatePassword(current, password)
     if (code === 0) {
       // The server revokes every session after a password change.
-      ms.success(t('defaultPassword.done'))
-      backToLogin()
+      if (await backToLogin(scope))
+        ms.success(t('defaultPassword.done'))
     }
   }
   catch {
@@ -64,11 +72,12 @@ async function submit() {
 }
 
 async function signOut() {
+  const scope = authStore.captureSession()
   try {
     await logout()
   }
   catch { /* Signing out locally is enough. */ }
-  backToLogin()
+  await backToLogin(scope)
 }
 </script>
 
