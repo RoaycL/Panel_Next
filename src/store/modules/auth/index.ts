@@ -200,7 +200,7 @@ export const useAuthStore = defineStore('auth-store', {
     saveProfile() {
       const scope = this.captureSession()
       if (!scope.signedIn || !scope.accountId) return
-      void withSessionLock(async () => {
+      return withSessionLock(async () => {
         const latest = await readCurrentSession()
         if (!latest || !matchesSession(scope, latest) || !matchesSession(scope, this)) return
         await persistSession({ ...defaultState(), ...latest, userInfo: this.userInfo, visitMode: this.visitMode })
@@ -213,13 +213,13 @@ export const useAuthStore = defineStore('auth-store', {
       if (this.token && this.userInfo?.id && this.userInfo.id !== userInfo.id) return
       if (this.userInfo && JSON.stringify(this.userInfo) === JSON.stringify(userInfo)) return
       this.userInfo = userInfo
-      this.saveProfile()
+      return this.saveProfile()
     },
 
     setVisitMode(visitMode: VisitMode) {
       if (this.visitMode === visitMode) return
       this.visitMode = visitMode
-      this.saveProfile()
+      return this.saveProfile()
     },
 
     async removeToken(scope: SessionScope) {

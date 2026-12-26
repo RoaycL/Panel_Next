@@ -172,7 +172,6 @@ const setOtherTab = (state) => {
   durable = structuredClone(state)
   if (runtime.kind === 'web') local = durable
 }
-const settle = () => deps['./helper'].withSessionLock(async () => {})
 
 for (const kind of ['extension', 'web']) {
   runtime.kind = kind
@@ -211,15 +210,13 @@ for (const kind of ['extension', 'web']) {
 
     store = tab(oldLogin)
     setOtherTab(replacement)
-    store.setUserInfo({ id: 7, name: 'late' })
-    await settle()
+    await store.setUserInfo({ id: 7, name: 'late' })
     assert.deepEqual(durable, replacement, 'late profile save must not rewrite a replacement login')
   }
 
   store = tab(oldLogin)
   setOtherTab({ ...next, loginId: 'old' })
-  store.setUserInfo({ id: 7, name: 'current' })
-  await settle()
+  await store.setUserInfo({ id: 7, name: 'current' })
   assert.equal(durable.refreshToken, next.refreshToken)
   assert.equal(durable.userInfo.name, 'current')
 
